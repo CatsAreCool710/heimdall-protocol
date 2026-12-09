@@ -13,13 +13,15 @@ limits are. `docs/encryption.md` covers the audio encryption itself.
 | Each account's vault: one encrypted blob | Contacts, channels, verification and status, readable only by the account's own devices. |
 | Each account's recovery copy: the account secret sealed with the recovery key | To get back in without another device. The server cannot open it. |
 | Each account's inbox: sealed notes | Contact invitations. The server cannot see who sent them. |
-| Channel names, and for channels with admins: the public admin key and the signed rules | The public channel directory and its moderation. The rules list banned addresses and admins; nothing says who is in a channel. |
+| Channel names, and for channels with admins: the public admin key and the signed rules | The public channel directory and its moderation. The rules list banned addresses and admins. |
+| In memory only, while connected: which accounts are in which public channel | To keep banned accounts out. Never stored or logged; gone when they disconnect. |
 | Rooms: an id, an encrypted MLS group, its encrypted commits, whether it can be closed | A conversation. The server cannot tell whose it is. |
 | Room watches: a random name and a push endpoint | To wake a phone when someone talks. Not linked to an account. |
 | Spent passes | So a pass is not used twice. Not linked to anyone. |
 
 It does not keep contact lists, channel memberships, who created what, or
-anything about talk. Logs hold logins and errors, never conversations.
+anything about talk. It knows who is in a public channel only while they
+are connected to it. Logs hold logins and errors, never conversations.
 By default (`[logging] addresses = "failures"`) a client's IP address is
 logged only for failed logins, for tools like fail2ban; `"none"` drops even
 that. Room connections are never logged with an address, and the sample
@@ -30,17 +32,23 @@ detailed), never with keys, passwords or audio.
 
 ## Two connections
 
-Each device keeps two WebSocket connections to the server.
+Each device keeps three WebSocket connections to the server.
 
 - The **account connection** logs in. It carries only what belongs to the
   account: the vault, the inbox, linking devices, device certificates,
   passes, admin requests and the Echo test contact.
 - The **room connection** never logs in. It opens with a *pass* and then
   joins rooms by proving it knows each room's key. Everything about
-  conversations happens here: group changes, presence, talk and audio.
+  conversations with contacts happens here: group changes, presence, talk
+  and audio, and looking people up and leaving them notes.
+- The **channel connection** is a room connection signed in as the
+  account, with a one-use ticket from the account connection. Public
+  channels open only here, so the server knows who is in them and can keep
+  out anyone their rules ban.
 
-So the server sees a logged-in account doing account things, and, separately,
-anonymous connections in random rooms. A stock server cannot link the two.
+So the server sees a logged-in account doing account things and being in
+public channels, and, separately, anonymous connections in contacts' rooms.
+A stock server cannot link those to the account.
 A server changed to spy could still match them by IP address and timing;
 hiding that needs a relay such as Tor (step C, not built).
 
@@ -129,8 +137,12 @@ A room is one conversation: a channel, or two contacts.
   **wrapping key** (XChaCha20-Poly1305) that seals every MLS message and
   GroupInfo the server keeps or passes on. The server never sees who is in
   a room, since credentials are inside what is sealed.
-- Opening a room: the anonymous connection signs the server's challenge
-  with the room auth key.
+- Opening a room: the connection signs the server's challenge with the
+  room auth key. Contacts' rooms open on the anonymous connection, public
+  channels on the channel connection, where the server also checks the
+  channel's signed rules against the account: a banned account, or one
+  from a server the rules leave out, is refused, and is put out as soon as
+  new rules say so.
 - A room for two contacts can be **closed** by either of them, which
   deletes it on the server; the other's app then drops the contact. Channel
   rooms cannot be closed. Leaving a channel just stops following its room
@@ -145,7 +157,9 @@ A room is one conversation: a channel, or two contacts.
 - **Presence and status** travel inside rooms, sealed with the group's keys
   like audio. The server only says that a connection opened or left a room.
 - **Talk**: the server keeps one talker per room, as before, and passes on
-  a sealed note saying who it is. It never learns the name.
+  a sealed note saying who it is. In contacts' rooms it never learns the
+  name; in a public channel it knows which account's connection has the
+  floor.
 
 ## Push notifications
 
@@ -167,10 +181,12 @@ the account's devices, since the inbox is the account's own.
   the same address at the same moment are likely the same device. A stock
   server keeps neither in a way that links them, but a server changed to
   spy could.
-- Public channels can be joined by anyone with an account on the server,
-  the server's operator included. Their room key comes from the name, so
-  the operator could also read their member list without joining. Channels
-  with a password or invite link (not built yet) would close that.
+- Public channels: who is in them and who talks when. They are open to
+  anyone with an account, the server's operator included, since their room
+  key comes from the name; hiding their members from the server protected
+  little, and knowing them lets it keep banned people out, as other
+  services do. Invite-only channels with a secret key (not built yet) would
+  stay hidden like contacts, banning by changing the key.
 - Members of a conversation share its keys, so one could pass off audio as
   another's.
 - Without verifying, a server could give you a false identity key for

@@ -158,12 +158,14 @@ Everything an admin does is signed with it:
   sees is trusted, and later ones only if they follow from it.
 
 The server enforces the longest turn, taking the floor and putting
-connections out, all of which it can check by signature without knowing
-who anyone is. Bans and server rules are enforced by the members: each
-takes anyone they rule out out of the encrypted group and holds audio
-while such a member is in it. A banned person can still open the room's
-anonymous connection, since the channel's name is its key, but hears
-nothing, and their joining again only delays audio until they are taken out.
+connections out by checking signatures. Channels open only on a room
+connection signed in as an account (see `privacy.md`), so the server also
+enforces bans and server rules: it refuses to open the channel for an
+account the rules rule out, and puts it out as soon as new rules do. It
+reads the rules signed by the current admin key or one it was handed on
+from. The members enforce them too: each takes anyone they rule out out of
+the encrypted group and holds audio while such a member is in it, so a
+server that ignored the rules still could not let a banned person listen.
 
 All of this is built to work across servers: rules name people by
 `name@domain`, and any server or member checks them by signature, not by
@@ -186,8 +188,10 @@ them.
 - Members of a conversation share its audio keys, so one member could make
   audio that looks like another's. Who is talking comes from a sealed note
   with the request to talk.
-- The server sees which anonymous connections are in which room, and when
-  and for how long someone talks there; not whose they are.
+- For contacts' rooms, the server sees which anonymous connections are in
+  which room, and when and for how long someone talks there; not whose they
+  are. For public channels it sees which accounts are connected and who
+  talks when (see `privacy.md`).
 - A member who leaves a channel deletes its keys but stays listed in the
   group until another member takes it out, which they only do once its
   account no longer checks out.
@@ -200,9 +204,9 @@ them.
   oldest, so the pass shown was not just handed out. The room connection
   still opens soon after the account connection does, so a server that
   watches timing closely could guess they belong together.
-- A channel is open to anyone who knows its name. Bans keep people out of
-  the encrypted group, not out of the room's anonymous connection, and the
-  server sees the ban list (it keeps the signed rules).
+- A public channel is open to anyone who knows its name, the server's
+  operator included: its room key comes from the name. Bans keep people
+  out, but not the server itself.
 
 ## Possible next steps
 
