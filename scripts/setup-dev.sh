@@ -1,0 +1,16 @@
+#!/bin/sh
+# Sets up a fresh clone for development. Run once (on Windows, in Git Bash).
+set -eu
+cd "$(dirname "$0")/.."
+
+# The hooks in .githooks: formatting before each commit, the commit message
+# format, and the full check before each push.
+git config core.hooksPath .githooks
+
+# Work happens on dev; main only gets releases.
+if git show-ref --verify --quiet refs/heads/dev && [ "$(git branch --show-current)" = main ]; then
+    git switch dev
+fi
+
+echo "Ready. Branch from dev, commit as Conventional Commits, and push."
+echo "Useful tools: cargo install --locked git-cliff cargo-deny sqlx-cli"

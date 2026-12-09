@@ -1,7 +1,9 @@
 [package]
 name = "heimdall-e2ee"
-version = "0.1.0"
+version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 description = "End-to-end encryption for Heimdall: MLS groups and SFrame audio"
 
 [dependencies]

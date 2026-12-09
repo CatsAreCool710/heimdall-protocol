@@ -3,4 +3,8 @@ resolver = "3"
 members = ["crates/heimdall-proto", "crates/heimdall-e2ee"]
 
 [workspace.package]
+# The one version of everything here; see CONTRIBUTING.md.
+version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
+publish = false
