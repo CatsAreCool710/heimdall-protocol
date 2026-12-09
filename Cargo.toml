@@ -1,0 +1,6 @@
+[workspace]
+resolver = "3"
+members = ["crates/heimdall-proto", "crates/heimdall-e2ee"]
+
+[workspace.package]
+edition = "2024"

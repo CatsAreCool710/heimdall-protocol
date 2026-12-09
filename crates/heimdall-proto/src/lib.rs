@@ -1,0 +1,1363 @@
+//! Heimdall wire protocol, version 6.
+//!
+//! Each device keeps two WebSocket connections to its server, on the same
+//! URL:
+//!
+//! * The **account connection** logs in ([`ClientMessage::Login`]) and
+//!   carries what belongs to the account: its encrypted vault, its inbox of
+//!   sealed invitations, linking new devices, device certificates, passes,
+//!   admin requests, and the Echo test contact.
+//! * The **room connection** never logs in. It says [`RoomRequest::Hello`],
+//!   checks the pass keys it is sent against its account connection's,
+//!   shows a [`Pass`] ([`RoomRequest::Pass`]), and then opens rooms by proving it knows each
+//!   room's key. Conversations happen here: group changes, presence, talk
+//!   and audio. The server cannot tell whose connection it is.
+//!
+//! On both, control messages are WebSocket *text* frames holding JSON, and
+//! audio goes in *binary* frames ([`AudioUp`], [`AudioDown`]), one 20 ms
+//! Opus frame sealed with SFrame (RFC 9605) in each.
+//!
+//! See `docs/privacy.md` for the design.
+//!
+//! # Rooms
+//!
+//! A room is one conversation: a channel, or two contacts. Its id, its auth
+//! key and its wrapping key all come from a room key only its members know
+//! (for public channels, from the channel's name). Each room holds an MLS
+//! group (RFC 9420) of its members' devices. The server keeps each group's
+//! epoch, the commits that got it there and its latest GroupInfo, all sealed
+//! with the wrapping key, and accepts the first commit made in each epoch.
+//!
+//! # Talk turns
+//!
+//! 1. Send [`RoomRequest::TalkStart`] with a sealed note of who is talking.
+//! 2. The server answers [`RoomEvent::TalkGranted`] or [`RoomEvent::Busy`]
+//!    and tells the room's other connections [`RoomEvent::TalkStarted`].
+//! 3. Stream [`AudioUp`] frames; listeners receive [`AudioDown`].
+//! 4. Send [`RoomRequest::TalkEnd`]; listeners get [`RoomEvent::TalkEnded`].
+//!    The server also ends a turn past the talk limit, and tells the talker.
+//!
+//! Talk to the [`ECHO`] contact happens on the account connection
+//! ([`ClientMessage::EchoStart`]): the server plays the sealed frames back.
+//!
+//! Binary keys, MLS messages and sealed notes travel as base64url without
+//! padding.
+
+pub mod keys;
+pub mod moderation;
+pub mod passes;
+
+pub use keys::{
+    DeviceCert, IdentityInfo, channel_room_id, channel_room_key, room_id, valid_room,
+    verify_room_proof,
+};
+pub use passes::{Pass, PassKey};
+use serde::{Deserialize, Serialize};
+
+/// Bumped whenever the wire format changes incompatibly.
+pub const PROTOCOL_VERSION: u32 = 6;
+
+/// Default TCP port for the server.
+pub const DEFAULT_PORT: u16 = 7373;
+
+/// Opus is always coded at 48 kHz mono.
+pub const SAMPLE_RATE: u32 = 48_000;
+/// Length of one audio frame.
+pub const FRAME_MS: u32 = 20;
+/// Samples in one 20 ms mono frame at 48 kHz.
+pub const FRAME_SAMPLES: usize = (SAMPLE_RATE / 1000 * FRAME_MS) as usize;
+/// Largest payload accepted in one audio message. Opus never produces more
+/// than 1275 bytes per frame; the rest is room for the SFrame header and tag.
+pub const MAX_AUDIO_PAYLOAD: usize = 1500;
+/// The server ends a talk turn after this long by default.
+pub const MAX_TALK_SECONDS: u64 = 60;
+
+/// Longest allowed user or channel name, in characters.
+pub const MAX_NAME_CHARS: usize = 32;
+
+/// Largest GroupInfo or commit the server keeps, in bytes.
+pub const MAX_GROUP_MESSAGE: usize = 256 * 1024;
+/// Largest vault, in bytes.
+pub const MAX_VAULT: usize = 512 * 1024;
+/// Largest sealed note in an inbox, a room post or a talk note, in bytes.
+pub const MAX_NOTE: usize = 4096;
+
+/// The built-in echo test contact. Talk to it and, once you let go, it
+/// plays you back. The name is reserved, so no account can take it.
+pub const ECHO: &str = "Echo";
+
+/// Who a talk turn is for, or where it came from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "name", rename_all = "snake_case")]
+pub enum Target {
+    Channel(String),
+    Contact(String),
+}
+
+/// A channel in your list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelInfo {
+    pub name: String,
+    /// Members of the channel who are online right now, including you.
+    pub online: u32,
+}
+
+/// A person in your contact list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContactInfo {
+    pub name: String,
+    pub online: bool,
+    /// Whether they have added you back. You can only talk if they have.
+    pub mutual: bool,
+    /// What they set, while online.
+    #[serde(default)]
+    pub status: Status,
+    /// You compared safety numbers with them and marked them verified.
+    #[serde(default)]
+    pub verified: bool,
+}
+
+/// How available someone is. Set by the person (or their app, say after
+/// a while idle) and shown to their contacts while they are online.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Availability {
+    #[default]
+    Available,
+    Away,
+    /// Do not disturb.
+    Busy,
+}
+
+impl Availability {
+    pub fn label(self) -> &'static str {
+        match self {
+            Availability::Available => "available",
+            Availability::Away => "away",
+            Availability::Busy => "busy",
+        }
+    }
+}
+
+/// Someone's status: availability plus an optional short message.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct Status {
+    #[serde(default)]
+    pub availability: Availability,
+    /// Free text, such as "driving". Empty for none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub message: String,
+}
+
+/// Longest status message, in characters.
+pub const MAX_STATUS_MESSAGE: usize = 100;
+
+/// What a push notification says. Sent encrypted to the device (RFC 8291),
+/// so the push service in between only sees that something arrived. It
+/// names no one: the server does not know who.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum PushEvent {
+    /// Someone started talking in a room this device watches.
+    Talk { room: String },
+    /// Something arrived in your inbox, such as a contact invitation.
+    Inbox,
+}
+
+/// A sealed note in an inbox.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxItem {
+    pub id: i64,
+    #[serde(with = "b64")]
+    pub data: Vec<u8>,
+}
+
+/// Messages a client sends on its account connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ClientMessage {
+    /// Log in with a password. This or `TokenLogin` must be the first
+    /// message on an account connection. Only send it over TLS (`wss://`).
+    /// With `device` set, the server also returns a device token in
+    /// `Welcome`, so this device can log in again without the password.
+    Login {
+        username: String,
+        password: String,
+        protocol: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        /// This install's encryption device id ([`valid_key_device`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_device: Option<String>,
+    },
+    /// Log in with a device token, or with a one-time link token from the
+    /// account web page. A link token is used up, and with `device` set the
+    /// server returns a device token in `Welcome` in its place.
+    TokenLogin {
+        token: String,
+        protocol: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_device: Option<String>,
+    },
+    /// Log out for good on this device: its device token and certificate go.
+    ForgetDevice,
+    /// Get push notifications about the inbox on this device while it is
+    /// not connected. Needs a device token. `endpoint` is the UnifiedPush
+    /// or Web Push endpoint; `p256dh` and `auth` are base64url, as in Web Push.
+    PushSubscribe {
+        endpoint: String,
+        p256dh: String,
+        auth: String,
+    },
+    /// Stop push notifications to this device.
+    PushUnsubscribe,
+    /// Server administration. Only for admins; others get an error.
+    Admin(AdminRequest),
+    /// Publish the account's keys: by its first device, or to start over
+    /// with `replace`. Starting over drops every other device's
+    /// certificate. Without `replace`, keys the account has already are
+    /// kept, and the answer is `IdentityChanged` with them: two new devices
+    /// racing to set the account up cannot undo each other.
+    SetIdentity {
+        identity: IdentityInfo,
+        #[serde(default)]
+        replace: bool,
+    },
+    /// Publish this device's certificate, signed by the identity key.
+    SetDevice { cert: DeviceCert },
+    /// Ask for the vault; answered with `Vault`.
+    VaultGet,
+    /// Keep the account secret sealed with a recovery key, replacing any
+    /// copy before. The server cannot open it.
+    RecoveryPut {
+        #[serde(with = "b64")]
+        data: Vec<u8>,
+    },
+    /// Ask for the sealed copy; answered with `Recovery`.
+    RecoveryGet,
+    /// Replace the vault. `version` is the one this change was made from;
+    /// if another device saved since, the answer is `VaultConflict`.
+    VaultPut {
+        version: u64,
+        #[serde(with = "b64")]
+        data: Vec<u8>,
+    },
+    /// An inbox item was dealt with; delete it.
+    InboxAck { id: i64 },
+    /// New device: wait to be linked, with this device's SPAKE2 message.
+    LinkStart {
+        #[serde(with = "b64")]
+        message: Vec<u8>,
+    },
+    /// Linking device: get the waiting device's SPAKE2 message.
+    LinkFetch,
+    /// Linking device: answer with its own SPAKE2 message and the sealed
+    /// account secret.
+    LinkAnswer {
+        #[serde(with = "b64")]
+        message: Vec<u8>,
+        #[serde(with = "b64")]
+        sealed: Vec<u8>,
+    },
+    /// Ask for passes: blinded inputs ([`passes::PassRequest`]).
+    PassRequest {
+        #[serde(with = "b64_list")]
+        blinded: Vec<Vec<u8>>,
+    },
+    /// Talk to Echo.
+    EchoStart,
+    /// Stop talking to Echo; the playback follows.
+    EchoEnd,
+}
+
+/// Messages the server sends on an account connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ServerMessage {
+    /// Reply to a successful login. `name` is the account name as stored,
+    /// which may differ in case from what was typed. `address` is the full
+    /// `name@domain` others use to reach you. `admin` says whether this
+    /// account may send `Admin` requests. `device_token` is set when one was
+    /// asked for: keep it secret, as it logs in as you. `identity` is the
+    /// account's published keys, `None` before its first device sets them,
+    /// and `devices` its devices' certificates.
+    Welcome {
+        name: String,
+        address: String,
+        domain: String,
+        server: String,
+        #[serde(default)]
+        admin: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_token: Option<String>,
+        /// The server's VAPID public key (base64url), when push is on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        push_key: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        identity: Option<IdentityInfo>,
+        #[serde(default)]
+        devices: Vec<DeviceCert>,
+        /// Public pass keys of the days whose passes are accepted.
+        #[serde(default)]
+        pass_keys: Vec<PassKey>,
+    },
+    /// The account's keys changed: another device started over.
+    IdentityChanged {
+        identity: IdentityInfo,
+    },
+    /// The account's devices changed.
+    Devices {
+        devices: Vec<DeviceCert>,
+    },
+    /// The account secret sealed with a recovery key, if one was set up.
+    Recovery {
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_opt")]
+        data: Option<Vec<u8>>,
+    },
+    /// The vault. `data` is `None` before anything was saved.
+    Vault {
+        version: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_opt")]
+        data: Option<Vec<u8>>,
+    },
+    /// Your `VaultPut` was saved as `version`.
+    VaultSaved {
+        version: u64,
+    },
+    /// Your `VaultPut` lost to another device's: here is the current vault.
+    /// Merge and try again.
+    VaultConflict {
+        version: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_opt")]
+        data: Option<Vec<u8>>,
+    },
+    /// Another of your devices saved the vault.
+    VaultChanged {
+        version: u64,
+    },
+    /// Items in your inbox: all of them after login, then each new one.
+    Inbox {
+        items: Vec<InboxItem>,
+    },
+    /// A new device is waiting to be linked.
+    LinkWaiting,
+    /// Answer to `LinkFetch`.
+    LinkPending {
+        #[serde(with = "b64")]
+        message: Vec<u8>,
+    },
+    /// The linking device's answer, for the new device.
+    LinkAnswered {
+        #[serde(with = "b64")]
+        message: Vec<u8>,
+        #[serde(with = "b64")]
+        sealed: Vec<u8>,
+    },
+    /// Passes signed with the key of `day`, and the proof.
+    Passes {
+        day: u64,
+        #[serde(with = "b64_list")]
+        evaluated: Vec<Vec<u8>>,
+        #[serde(with = "b64")]
+        proof: Vec<u8>,
+        /// The pass keys now, as at login: a new day brings a new key.
+        #[serde(default)]
+        pass_keys: Vec<PassKey>,
+    },
+    /// You may talk to Echo; start sending audio.
+    EchoGranted {
+        stream: u32,
+    },
+    /// Echo plays your last turn back on `stream`.
+    EchoStarted {
+        stream: u32,
+    },
+    /// A turn to or from Echo ended. With `reason`, the server ended it.
+    EchoEnded {
+        stream: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Something worth telling the user that is not an error.
+    Notice {
+        message: String,
+    },
+    Error {
+        message: String,
+    },
+    /// For admins: the server's sign-up setting, waiting sign-ups, and
+    /// accounts. Holds nothing about anyone's channels, contacts or talk:
+    /// the server does not know them.
+    AdminState {
+        signups: SignupMode,
+        pending: Vec<PendingSignup>,
+        accounts: Vec<AccountInfo>,
+    },
+}
+
+/// Messages a client sends on its room connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RoomRequest {
+    /// The first message. The server answers with `Keys`.
+    Hello { protocol: u32 },
+    /// A pass, used up, once the keys checked out. The server answers with
+    /// `Ready`.
+    Pass { pass: Pass },
+    /// Look up an account's published keys and devices.
+    Directory { name: String },
+    /// Look up a channel in the directory.
+    ChannelFind { name: String },
+    /// Put a new channel in the directory. `admin_key` is the public half
+    /// of the channel's admin key, which its creator keeps and may share
+    /// with other admins ([`keys::channel_admin_message`]).
+    ChannelCreate {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_opt")]
+        admin_key: Option<Vec<u8>>,
+    },
+    /// Leave a sealed note in an account's inbox.
+    Deliver {
+        to: String,
+        #[serde(with = "b64")]
+        data: Vec<u8>,
+    },
+    /// Open a room: `proof` is the server's challenge signed with the room's
+    /// auth key (see [`keys::room_proof_message`]).
+    Open {
+        room: String,
+        #[serde(with = "b64")]
+        auth_key: Vec<u8>,
+        #[serde(with = "b64")]
+        proof: Vec<u8>,
+        /// This device's push watch on the room, if it has one, so it is
+        /// not woken while it listens.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        watch: Option<String>,
+    },
+    /// Stop following a room.
+    Leave { room: String },
+    /// Delete a closable room for everyone, as when a contact is removed.
+    Close { room: String },
+    /// Ask for the group's state: the commits since `from_epoch` if they are
+    /// all still kept, otherwise the GroupInfo to join with.
+    Fetch {
+        room: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from_epoch: Option<u64>,
+    },
+    /// Start the group of an open room that has none yet, at epoch 0.
+    /// A `closable` room may be deleted by anyone in it (two contacts);
+    /// channels' rooms are not.
+    Create {
+        room: String,
+        #[serde(with = "b64")]
+        group_info: Vec<u8>,
+        #[serde(default)]
+        closable: bool,
+    },
+    /// A commit made in `epoch`, with the GroupInfo of the epoch after it.
+    Commit {
+        room: String,
+        epoch: u64,
+        #[serde(with = "b64")]
+        commit: Vec<u8>,
+        #[serde(with = "b64")]
+        group_info: Vec<u8>,
+    },
+    /// A sealed note for the room's other connections, or only for `to`.
+    Post {
+        room: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<u32>,
+        #[serde(with = "b64")]
+        data: Vec<u8>,
+    },
+    /// Ask for the floor in a room; `note` says who, sealed. In a channel,
+    /// `admin` signed with its admin key ([`keys::channel_admin_message`],
+    /// action `talk`) takes the floor from whoever has it.
+    TalkStart {
+        room: String,
+        #[serde(with = "b64")]
+        note: Vec<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_opt")]
+        admin: Option<Vec<u8>>,
+    },
+    /// A channel admin publishes the channel's rules, signed with its
+    /// admin key. The version must go up.
+    SetPolicy {
+        room: String,
+        policy: moderation::SignedPolicy,
+    },
+    /// A channel admin hands the channel to a new admin key, signed with
+    /// the current one (action `admin key <new key in base64url>`), as
+    /// when an admin is removed.
+    SetAdminKey {
+        room: String,
+        #[serde(with = "b64")]
+        key: Vec<u8>,
+        #[serde(with = "b64")]
+        signature: Vec<u8>,
+    },
+    /// A channel admin puts connection `sub` out of the room (action
+    /// `kick <sub>`).
+    Kick {
+        room: String,
+        sub: u32,
+        #[serde(with = "b64")]
+        signature: Vec<u8>,
+    },
+    /// Give the floor back.
+    TalkEnd,
+    /// Get a push notification when someone talks in this room while this
+    /// device is not connected. `watch` is a random id this device also
+    /// gives in `Open`, so it is not woken while it listens.
+    Watch {
+        room: String,
+        watch: String,
+        endpoint: String,
+        p256dh: String,
+        auth: String,
+    },
+    /// Stop push notifications for a room.
+    Unwatch { room: String, watch: String },
+}
+
+/// Messages the server sends on a room connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RoomEvent {
+    /// The answer to `Hello`: the pass keys, for the app to check against
+    /// what its account connection was told before it shows a pass, so the
+    /// server cannot give one account keys of its own to spot it by.
+    Keys {
+        pass_keys: Vec<PassKey>,
+    },
+    /// The pass was good. Sign `challenge` to open rooms.
+    Ready {
+        #[serde(with = "b64")]
+        challenge: Vec<u8>,
+    },
+    /// Answer to `Directory`. `identity` is `None` if there is no such
+    /// account (or it is disabled).
+    DirectoryEntry {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        identity: Option<IdentityInfo>,
+        #[serde(default)]
+        devices: Vec<DeviceCert>,
+    },
+    /// Answer to `ChannelFind` and `ChannelCreate`: `name` is the channel as
+    /// stored, `None` if there is none (or, for create, it was taken).
+    Channel {
+        query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default)]
+        created: bool,
+    },
+    /// The note was left.
+    Delivered {
+        to: String,
+    },
+    /// The room is open. `sub` is this connection's number in it, `others`
+    /// those of the room's other connections, and `exists` whether it has a
+    /// group yet.
+    Opened {
+        room: String,
+        sub: u32,
+        exists: bool,
+        others: Vec<u32>,
+        /// The longest turn here, in seconds.
+        #[serde(default)]
+        talk_limit: u32,
+        /// For a channel: its admin key and rules.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<moderation::ChannelState>,
+    },
+    /// A channel's admin key or rules changed.
+    ChannelChanged {
+        room: String,
+        state: moderation::ChannelState,
+        talk_limit: u32,
+    },
+    /// A channel admin put this connection out of the room.
+    Kicked {
+        room: String,
+    },
+    /// Another connection opened the room.
+    Joined {
+        room: String,
+        sub: u32,
+    },
+    /// Another connection left the room.
+    Left {
+        room: String,
+        sub: u32,
+    },
+    /// The room was deleted, or does not exist any more.
+    Closed {
+        room: String,
+    },
+    /// Answer to `Fetch`; `epoch` is `None` when the group does not exist.
+    State {
+        room: String,
+        epoch: Option<u64>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        commits: Vec<RoomCommit>,
+        #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_opt")]
+        group_info: Option<Vec<u8>>,
+    },
+    /// Your `Create` or `Commit` was accepted: the group is now in `epoch`.
+    Accepted {
+        room: String,
+        epoch: u64,
+    },
+    /// Your `Create` or `Commit` was turned away, usually because another
+    /// came first. Fetch and try again.
+    Rejected {
+        room: String,
+        reason: String,
+    },
+    /// Someone else's commit was accepted.
+    Committed {
+        room: String,
+        epoch: u64,
+        #[serde(with = "b64")]
+        commit: Vec<u8>,
+    },
+    /// A note posted in the room by connection `from`.
+    Posted {
+        room: String,
+        from: u32,
+        #[serde(with = "b64")]
+        data: Vec<u8>,
+    },
+    /// You hold the floor; start sending audio.
+    TalkGranted {
+        room: String,
+        stream: u32,
+    },
+    /// The floor is taken; `note` is the talker's.
+    Busy {
+        room: String,
+        #[serde(with = "b64")]
+        note: Vec<u8>,
+    },
+    /// Connection `from` started talking.
+    TalkStarted {
+        room: String,
+        stream: u32,
+        from: u32,
+        #[serde(with = "b64")]
+        note: Vec<u8>,
+    },
+    /// A talk turn ended. With `reason` set, the server ended it.
+    TalkEnded {
+        room: String,
+        stream: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// One commit in [`RoomEvent::State`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoomCommit {
+    pub epoch: u64,
+    #[serde(with = "b64")]
+    pub commit: Vec<u8>,
+}
+
+/// Bytes as base64url without padding, in JSON.
+pub(crate) mod b64 {
+    use base64::Engine;
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&URL_SAFE_NO_PAD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let text = String::deserialize(d)?;
+        URL_SAFE_NO_PAD
+            .decode(text.trim_end_matches('='))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+pub(crate) mod b64_opt {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match bytes {
+            Some(b) => super::b64::serialize(b, s),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        #[derive(Deserialize)]
+        struct Wrapped(#[serde(with = "super::b64")] Vec<u8>);
+        Ok(Option::<Wrapped>::deserialize(d)?.map(|Wrapped(b)| b))
+    }
+}
+
+mod b64_list {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Wrapped(#[serde(with = "super::b64")] Vec<u8>);
+
+    pub fn serialize<S: Serializer>(list: &[Vec<u8>], s: S) -> Result<S::Ok, S::Error> {
+        list.iter()
+            .map(|b| Wrapped(b.clone()))
+            .collect::<Vec<_>>()
+            .serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Vec<u8>>, D::Error> {
+        Ok(Vec::<Wrapped>::deserialize(d)?
+            .into_iter()
+            .map(|Wrapped(b)| b)
+            .collect())
+    }
+}
+
+/// Encodes bytes as base64url without padding.
+pub fn to_b64(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+}
+
+/// Decodes base64url, with or without padding.
+pub fn from_b64(text: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(text.trim_end_matches('='))
+        .ok()
+}
+
+/// An account's address as identities spell it: lower case.
+pub fn address_key(name: &str, domain: &str) -> String {
+    format!("{}@{}", name_key(name), domain.trim().to_ascii_lowercase())
+}
+
+/// Whether a device id is acceptable: 8 to 64 letters, digits, `-` or `_`.
+pub fn valid_key_device(id: &str) -> bool {
+    (8..=64).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// The first message on a connection decides its kind.
+#[derive(Debug)]
+pub enum First {
+    Account(ClientMessage),
+    Room(RoomRequest),
+}
+
+impl First {
+    pub fn from_json(text: &str) -> Result<Self, ProtoError> {
+        let value: serde_json::Value =
+            serde_json::from_str(text).map_err(|e| ProtoError::Json(e.to_string()))?;
+        if value.get("type").and_then(|t| t.as_str()) == Some("hello") {
+            serde_json::from_value(value)
+                .map(First::Room)
+                .map_err(|e| ProtoError::Json(e.to_string()))
+        } else {
+            serde_json::from_value(value)
+                .map(First::Account)
+                .map_err(|e| ProtoError::Json(e.to_string()))
+        }
+    }
+}
+
+/// Who may create an account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SignupMode {
+    /// Only admins make accounts, from the server's command line.
+    #[default]
+    Closed,
+    /// Anyone may ask; an admin approves each request.
+    Approval,
+    /// Anyone may sign up and use the account at once.
+    Open,
+}
+
+impl SignupMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SignupMode::Closed => "closed",
+            SignupMode::Approval => "approval",
+            SignupMode::Open => "open",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "closed" => Some(SignupMode::Closed),
+            "approval" => Some(SignupMode::Approval),
+            "open" => Some(SignupMode::Open),
+            _ => None,
+        }
+    }
+}
+
+/// Server administration requests. Each is answered with `AdminState` or
+/// an `Error`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum AdminRequest {
+    /// Just send the current state.
+    State,
+    SetSignups {
+        mode: SignupMode,
+    },
+    /// Let a waiting sign-up in.
+    Approve {
+        name: String,
+    },
+    /// Turn a waiting sign-up away; the request is deleted.
+    Reject {
+        name: String,
+    },
+    /// Stop an account from logging in, and end its sessions.
+    Disable {
+        name: String,
+    },
+    Enable {
+        name: String,
+    },
+}
+
+/// A sign-up waiting for approval.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSignup {
+    pub name: String,
+    /// What the person wrote to the admins, if anything.
+    #[serde(default)]
+    pub note: String,
+    /// Unix time of the request.
+    pub requested_at: i64,
+}
+
+/// An account as admins see it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountInfo {
+    pub name: String,
+    pub admin: bool,
+    pub disabled: bool,
+}
+
+impl ClientMessage {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("client message always serializes")
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, ProtoError> {
+        Ok(serde_json::from_str(text)?)
+    }
+}
+
+impl RoomRequest {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("messages always serialize")
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, ProtoError> {
+        serde_json::from_str(text).map_err(|e| ProtoError::Json(e.to_string()))
+    }
+}
+
+impl RoomEvent {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("messages always serialize")
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, ProtoError> {
+        serde_json::from_str(text).map_err(|e| ProtoError::Json(e.to_string()))
+    }
+}
+
+impl ServerMessage {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("server message always serializes")
+    }
+
+    pub fn from_json(text: &str) -> Result<Self, ProtoError> {
+        Ok(serde_json::from_str(text)?)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum ProtoError {
+    #[error("bad JSON: {0}")]
+    Json(String),
+    #[error("audio message too short")]
+    Truncated,
+    #[error("unknown audio message kind {0:#04x}")]
+    UnknownKind(u8),
+    #[error("audio payload is {0} bytes, limit is {MAX_AUDIO_PAYLOAD}")]
+    PayloadTooLarge(usize),
+}
+
+impl From<serde_json::Error> for ProtoError {
+    fn from(e: serde_json::Error) -> Self {
+        ProtoError::Json(e.to_string())
+    }
+}
+
+const KIND_AUDIO_UP: u8 = 0x01;
+const KIND_AUDIO_DOWN: u8 = 0x02;
+
+/// One audio frame from the talker to the server.
+///
+/// Layout: `[0x01][seq: u32 BE][payload]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioUp {
+    /// Frame number within the talk turn, starting at 0.
+    pub seq: u32,
+    pub payload: Vec<u8>,
+}
+
+/// One audio frame from the server to a listener.
+///
+/// Layout: `[0x02][stream: u32 BE][seq: u32 BE][payload]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AudioDown {
+    pub stream: u32,
+    pub seq: u32,
+    pub payload: Vec<u8>,
+}
+
+impl AudioUp {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(5 + self.payload.len());
+        out.push(KIND_AUDIO_UP);
+        out.extend_from_slice(&self.seq.to_be_bytes());
+        out.extend_from_slice(&self.payload);
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtoError> {
+        let (&kind, rest) = bytes.split_first().ok_or(ProtoError::Truncated)?;
+        if kind != KIND_AUDIO_UP {
+            return Err(ProtoError::UnknownKind(kind));
+        }
+        let (seq, payload) = take_u32(rest)?;
+        check_payload(payload)?;
+        Ok(AudioUp {
+            seq,
+            payload: payload.to_vec(),
+        })
+    }
+}
+
+impl AudioDown {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(9 + self.payload.len());
+        out.push(KIND_AUDIO_DOWN);
+        out.extend_from_slice(&self.stream.to_be_bytes());
+        out.extend_from_slice(&self.seq.to_be_bytes());
+        out.extend_from_slice(&self.payload);
+        out
+    }
+
+    pub fn decode(bytes: &[u8]) -> Result<Self, ProtoError> {
+        let (&kind, rest) = bytes.split_first().ok_or(ProtoError::Truncated)?;
+        if kind != KIND_AUDIO_DOWN {
+            return Err(ProtoError::UnknownKind(kind));
+        }
+        let (stream, rest) = take_u32(rest)?;
+        let (seq, payload) = take_u32(rest)?;
+        check_payload(payload)?;
+        Ok(AudioDown {
+            stream,
+            seq,
+            payload: payload.to_vec(),
+        })
+    }
+}
+
+fn take_u32(bytes: &[u8]) -> Result<(u32, &[u8]), ProtoError> {
+    if bytes.len() < 4 {
+        return Err(ProtoError::Truncated);
+    }
+    let (head, rest) = bytes.split_at(4);
+    Ok((u32::from_be_bytes(head.try_into().unwrap()), rest))
+}
+
+fn check_payload(payload: &[u8]) -> Result<(), ProtoError> {
+    if payload.len() > MAX_AUDIO_PAYLOAD {
+        Err(ProtoError::PayloadTooLarge(payload.len()))
+    } else {
+        Ok(())
+    }
+}
+
+/// Checks a user or channel name and returns it trimmed.
+///
+/// Names are 1 to [`MAX_NAME_CHARS`] characters, with no control characters.
+/// Comparison elsewhere is case-insensitive (see [`name_key`]).
+pub fn validate_name(raw: &str) -> Result<String, String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err("name is empty".into());
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(format!("name is longer than {MAX_NAME_CHARS} characters"));
+    }
+    if name.chars().any(char::is_control) {
+        return Err("name contains control characters".into());
+    }
+    if name.contains('@') {
+        // Reserved for addresses: name@domain.
+        return Err("name cannot contain @".into());
+    }
+    Ok(name.to_string())
+}
+
+/// Case-insensitive key used to compare names.
+pub fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
+}
+
+/// Splits an address like `kim@example.org` into the name and the domain.
+/// A bare name has no domain and means "on my own server".
+///
+/// Users and channels are addressed this way so that servers can federate:
+/// `kim@example.org` and `kim@other.net` are different people.
+pub fn split_address(address: &str) -> (&str, Option<&str>) {
+    let address = address.trim();
+    match address.rsplit_once('@') {
+        Some((name, domain)) if !domain.is_empty() => (name.trim(), Some(domain.trim())),
+        _ => (address, None),
+    }
+}
+
+/// Checks a server domain name: letters, digits, dots and hyphens, with an
+/// optional `:port`. Returned in lower case.
+pub fn validate_domain(raw: &str) -> Result<String, String> {
+    let domain = raw.trim().to_ascii_lowercase();
+    let (host, port) = match domain.rsplit_once(':') {
+        Some((host, port)) => (host, Some(port)),
+        None => (domain.as_str(), None),
+    };
+    if host.is_empty() || host.len() > 253 {
+        return Err("domain is empty or too long".into());
+    }
+    let label_ok = |l: &str| {
+        !l.is_empty()
+            && l.len() <= 63
+            && !l.starts_with('-')
+            && !l.ends_with('-')
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    if !host.split('.').all(label_ok) {
+        return Err(format!("{raw} is not a valid domain name"));
+    }
+    if let Some(port) = port
+        && port.parse::<u16>().is_err()
+    {
+        return Err(format!("{port} is not a valid port"));
+    }
+    Ok(domain)
+}
+
+/// Whether a name means the built-in [`ECHO`] contact.
+pub fn is_echo(name: &str) -> bool {
+    name_key(name) == name_key(ECHO)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn client_message_json_shape() {
+        assert_eq!(
+            ClientMessage::EchoStart.to_json(),
+            r#"{"type":"echo_start"}"#
+        );
+        let put = ClientMessage::VaultPut {
+            version: 3,
+            data: vec![0xfb, 0xff],
+        };
+        assert_eq!(
+            put.to_json(),
+            r#"{"type":"vault_put","version":3,"data":"-_8"}"#
+        );
+        assert_eq!(ClientMessage::from_json(&put.to_json()).unwrap(), put);
+        let passes = ClientMessage::PassRequest {
+            blinded: vec![vec![1], vec![2, 3]],
+        };
+        assert_eq!(
+            passes.to_json(),
+            r#"{"type":"pass_request","blinded":["AQ","AgM"]}"#
+        );
+        assert_eq!(ClientMessage::from_json(&passes.to_json()).unwrap(), passes);
+    }
+
+    #[test]
+    fn room_messages_roundtrip() {
+        let hello = RoomRequest::Hello { protocol: 6 };
+        let pass = RoomRequest::Pass {
+            pass: Pass {
+                day: 1,
+                input: vec![1],
+                output: vec![2],
+            },
+        };
+        assert_eq!(RoomRequest::from_json(&pass.to_json()).unwrap(), pass);
+        assert!(matches!(
+            First::from_json(&hello.to_json()).unwrap(),
+            First::Room(_)
+        ));
+        let login = ClientMessage::Login {
+            username: "kim".into(),
+            password: "pw".into(),
+            protocol: 6,
+            device: None,
+            key_device: None,
+        };
+        assert!(matches!(
+            First::from_json(&login.to_json()).unwrap(),
+            First::Account(_)
+        ));
+        assert!(First::from_json(r#"{"type":"hello"}"#).is_err());
+
+        let events = [
+            RoomEvent::State {
+                room: "r".into(),
+                epoch: None,
+                commits: vec![],
+                group_info: Some(vec![1, 2, 3]),
+            },
+            RoomEvent::State {
+                room: "r".into(),
+                epoch: Some(2),
+                commits: vec![RoomCommit {
+                    epoch: 1,
+                    commit: vec![9],
+                }],
+                group_info: None,
+            },
+            RoomEvent::TalkEnded {
+                room: "r".into(),
+                stream: 7,
+                reason: None,
+            },
+            RoomEvent::Opened {
+                room: "r".into(),
+                sub: 1,
+                exists: false,
+                others: vec![2],
+                talk_limit: 60,
+                channel: Some(moderation::ChannelState {
+                    admin_key: Some(vec![1; 32]),
+                    handovers: Vec::new(),
+                    policy: None,
+                }),
+            },
+        ];
+        for e in events {
+            assert_eq!(RoomEvent::from_json(&e.to_json()).unwrap(), e);
+        }
+        let bare = RoomEvent::State {
+            room: "r".into(),
+            epoch: Some(1),
+            commits: vec![],
+            group_info: None,
+        };
+        assert!(!bare.to_json().contains("group_info"));
+        assert!(
+            !RoomEvent::TalkEnded {
+                room: "r".into(),
+                stream: 1,
+                reason: None
+            }
+            .to_json()
+            .contains("reason")
+        );
+        assert!(valid_room(&to_b64(&[7; 32])));
+        assert!(!valid_room("short"));
+        assert!(valid_key_device("0123456789abcdef"));
+        assert!(!valid_key_device("has space in it"));
+    }
+
+    #[test]
+    fn admin_and_login_json_shape() {
+        let msg = ClientMessage::Admin(AdminRequest::SetSignups {
+            mode: SignupMode::Approval,
+        });
+        assert_eq!(
+            msg.to_json(),
+            r#"{"type":"admin","action":"set_signups","mode":"approval"}"#
+        );
+        assert_eq!(ClientMessage::from_json(&msg.to_json()).unwrap(), msg);
+        let login = ClientMessage::Login {
+            username: "kim".into(),
+            password: "pw".into(),
+            protocol: 6,
+            device: None,
+            key_device: None,
+        };
+        assert!(!login.to_json().contains("device"));
+        let welcome =
+            ServerMessage::from_json(r#"{"type":"welcome","name":"Kim","address":"Kim@a.org","domain":"a.org","server":"x"}"#)
+                .unwrap();
+        assert!(matches!(
+            welcome,
+            ServerMessage::Welcome {
+                admin: false,
+                device_token: None,
+                identity: None,
+                ..
+            }
+        ));
+        assert_eq!(SignupMode::parse("open"), Some(SignupMode::Open));
+        assert_eq!(SignupMode::Open.as_str(), "open");
+    }
+
+    #[test]
+    fn signatures_are_checked() {
+        use ed25519_dalek::{Signer, SigningKey};
+        let identity = SigningKey::from_bytes(&[1; 32]);
+        let device = SigningKey::from_bytes(&[2; 32]);
+        let key = device.verifying_key().to_bytes().to_vec();
+        let signature = identity
+            .sign(&DeviceCert::signed_message("kim@a.org", "dev12345", &key))
+            .to_bytes()
+            .to_vec();
+        let cert = DeviceCert {
+            address: "kim@a.org".into(),
+            device: "dev12345".into(),
+            key,
+            signature,
+        };
+        let identity_key = identity.verifying_key().to_bytes();
+        assert!(cert.verify(&identity_key));
+        assert!(!cert.verify(&device.verifying_key().to_bytes()));
+        let mut moved = cert.clone();
+        moved.address = "sam@a.org".into();
+        assert!(!moved.verify(&identity_key));
+
+        let challenge = [5u8; 32];
+        let proof = device
+            .sign(&keys::room_proof_message(&challenge, "room"))
+            .to_bytes();
+        assert!(verify_room_proof(
+            &device.verifying_key().to_bytes(),
+            &challenge,
+            "room",
+            &proof
+        ));
+        assert!(!verify_room_proof(
+            &device.verifying_key().to_bytes(),
+            &challenge,
+            "other",
+            &proof
+        ));
+    }
+
+    #[test]
+    fn bad_json_is_an_error() {
+        assert!(ClientMessage::from_json("{\"type\":\"fly\"}").is_err());
+        assert!(ClientMessage::from_json("not json").is_err());
+    }
+
+    #[test]
+    fn audio_up_roundtrip() {
+        let a = AudioUp {
+            seq: 0x0102_0304,
+            payload: vec![9, 8, 7],
+        };
+        let bytes = a.encode();
+        assert_eq!(bytes, [1, 1, 2, 3, 4, 9, 8, 7]);
+        assert_eq!(AudioUp::decode(&bytes).unwrap(), a);
+    }
+
+    #[test]
+    fn audio_down_roundtrip() {
+        let a = AudioDown {
+            stream: 5,
+            seq: 6,
+            payload: vec![1; 100],
+        };
+        assert_eq!(AudioDown::decode(&a.encode()).unwrap(), a);
+        let empty = AudioDown {
+            stream: 1,
+            seq: 2,
+            payload: vec![],
+        };
+        assert_eq!(AudioDown::decode(&empty.encode()).unwrap(), empty);
+    }
+
+    #[test]
+    fn audio_decode_rejects_garbage() {
+        assert_eq!(AudioUp::decode(&[]), Err(ProtoError::Truncated));
+        assert_eq!(AudioUp::decode(&[1, 0, 0]), Err(ProtoError::Truncated));
+        assert_eq!(
+            AudioUp::decode(&[2, 0, 0, 0, 0]),
+            Err(ProtoError::UnknownKind(2))
+        );
+        assert_eq!(
+            AudioDown::decode(&[2, 0, 0, 0, 0, 0]),
+            Err(ProtoError::Truncated)
+        );
+        let big = AudioUp {
+            seq: 0,
+            payload: vec![0; MAX_AUDIO_PAYLOAD + 1],
+        }
+        .encode();
+        assert_eq!(
+            AudioUp::decode(&big),
+            Err(ProtoError::PayloadTooLarge(MAX_AUDIO_PAYLOAD + 1))
+        );
+    }
+
+    #[test]
+    fn names() {
+        assert_eq!(validate_name("  Kim ").unwrap(), "Kim");
+        assert!(validate_name("   ").is_err());
+        assert!(validate_name(&"x".repeat(MAX_NAME_CHARS + 1)).is_err());
+        assert!(validate_name("a\nb").is_err());
+        assert!(validate_name("kim@example.org").is_err());
+        assert_eq!(name_key(" General "), "general");
+        assert!(is_echo(" echo"));
+        assert!(!is_echo("echoes"));
+    }
+
+    #[test]
+    fn addresses() {
+        assert_eq!(split_address("kim"), ("kim", None));
+        assert_eq!(
+            split_address(" kim@example.org "),
+            ("kim", Some("example.org"))
+        );
+        assert_eq!(split_address("kim@"), ("kim@", None));
+        assert_eq!(
+            validate_domain("PTT.Example.org").unwrap(),
+            "ptt.example.org"
+        );
+        assert_eq!(validate_domain("localhost:7373").unwrap(), "localhost:7373");
+        assert!(validate_domain("bad domain").is_err());
+        assert!(validate_domain("-x.org").is_err());
+        assert!(validate_domain("x.org:99999").is_err());
+        assert!(validate_domain("").is_err());
+    }
+
+    #[test]
+    fn frame_size() {
+        assert_eq!(FRAME_SAMPLES, 960);
+    }
+}

@@ -1,0 +1,33 @@
+//! Words for safety numbers: 256 of them, one per byte. Short, common and
+//! easy to tell apart when read aloud.
+
+pub const WORDS: [&str; 256] = [
+    "acid", "acorn", "actor", "alarm", "album", "alley", "amber", "anchor", "angle", "ankle",
+    "apple", "apron", "arch", "arena", "army", "arrow", "atlas", "attic", "autumn", "avenue",
+    "badge", "bagel", "baker", "bamboo", "banana", "banjo", "barn", "barrel", "basket", "beach",
+    "beacon", "bean", "bear", "beaver", "bell", "belt", "bench", "berry", "bishop", "boat",
+    "border", "bottle", "boulder", "branch", "bread", "breeze", "brick", "bridge", "broom",
+    "bubble", "bucket", "buffalo", "bugle", "bunny", "butter", "cabin", "cactus", "camel",
+    "camera", "canal", "candle", "canoe", "canyon", "captain", "carpet", "carrot", "castle",
+    "cattle", "cedar", "cello", "cereal", "chalk", "chapel", "cherry", "chess", "chimney",
+    "cinema", "circus", "citrus", "clock", "cloud", "clover", "coast", "cobra", "coconut",
+    "coffee", "comet", "compass", "copper", "coral", "cotton", "cowboy", "crayon", "cricket",
+    "crystal", "curtain", "cushion", "daisy", "dancer", "desert", "diamond", "dinner", "doctor",
+    "dolphin", "donkey", "dragon", "drum", "eagle", "easel", "echo", "elbow", "engine", "falcon",
+    "farmer", "feather", "fence", "ferry", "fiddle", "finch", "flag", "flute", "forest", "fossil",
+    "fox", "frost", "garden", "garlic", "giant", "ginger", "glacier", "globe", "goose", "granite",
+    "grape", "gravel", "guitar", "hammer", "harbor", "harvest", "helmet", "hermit", "honey",
+    "horizon", "hotel", "island", "ivory", "jacket", "jaguar", "jelly", "jungle", "kettle",
+    "kitten", "koala", "ladder", "lagoon", "lantern", "lemon", "library", "lizard", "lobster",
+    "lumber", "magnet", "mango", "maple", "marble", "meadow", "melon", "meteor", "mirror",
+    "monkey", "muffin", "museum", "napkin", "needle", "nickel", "noodle", "oasis", "ocean",
+    "olive", "onion", "orange", "orchard", "otter", "owl", "paddle", "palace", "panda", "parrot",
+    "peach", "pebble", "pencil", "pepper", "piano", "pickle", "pillow", "pilot", "pirate",
+    "planet", "plum", "pocket", "pony", "potato", "pumpkin", "puzzle", "quarry", "rabbit",
+    "raccoon", "radio", "rainbow", "raven", "ribbon", "river", "robot", "rocket", "saddle",
+    "salmon", "sandal", "saucer", "scarf", "seagull", "shadow", "shelf", "shovel", "silver",
+    "sketch", "sled", "snail", "sparrow", "spider", "sponge", "stable", "statue", "summit", "swan",
+    "table", "tiger", "timber", "tomato", "tractor", "trumpet", "tulip", "tunnel", "turtle",
+    "valley", "velvet", "violin", "volcano", "wagon", "walnut", "walrus", "whistle", "willow",
+    "window", "wizard", "yogurt", "zebra",
+];

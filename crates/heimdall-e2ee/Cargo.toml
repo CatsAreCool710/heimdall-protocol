@@ -1,0 +1,33 @@
+[package]
+name = "heimdall-e2ee"
+version = "0.1.0"
+edition.workspace = true
+description = "End-to-end encryption for Heimdall: MLS groups and SFrame audio"
+
+[dependencies]
+openmls = "0.9.2"
+openmls_rust_crypto = "0.6.0"
+openmls_basic_credential = "0.6.0"
+openmls_traits = "0.6.0"
+openmls_sqlx_storage = "0.3.0"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
+sframe = { version = "2.1.0", default-features = false, features = ["rust-crypto"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+anyhow = "1.0.105"
+heimdall-proto = { path = "../heimdall-proto" }
+ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
+crypto_box = { version = "0.9.1", features = ["seal"] }
+chacha20poly1305 = "0.10.1"
+spake2 = "0.4.0"
+hkdf = "0.12.4"
+sha2 = "0.10.9"
+rand = "0.8.5"
+tracing = "0.1.44"
+bip39 = "3.0.0"
+zeroize = { version = "1.9.2", features = ["derive"] }
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
+tempfile = "3.27.0"
