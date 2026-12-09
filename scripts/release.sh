@@ -39,6 +39,8 @@ scripts/check.sh
 sed -i "0,/^version = \".*\"/s//version = \"$version\"/" Cargo.toml
 cargo update --workspace --offline >/dev/null 2>&1 || cargo update --workspace
 git cliff --unreleased --tag "v$version" --prepend CHANGELOG.md
+# Notes written by hand under "## [Unreleased]" become part of this release.
+sed -i '/^## \[Unreleased\]$/d' CHANGELOG.md
 
 git add Cargo.toml Cargo.lock CHANGELOG.md
 git commit -m "chore(release): v$version"

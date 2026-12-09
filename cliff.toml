@@ -49,5 +49,7 @@ sort_commits = "oldest"
 # Before 1.0: new features raise the minor version, and so do breaking
 # changes, rather than going to 1.0.
 [bump]
+# The first release, when there is no tag yet.
+initial_tag = "v0.1.0"
 features_always_bump_minor = true
 breaking_always_bump_major = false

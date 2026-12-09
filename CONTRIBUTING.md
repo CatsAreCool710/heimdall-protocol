@@ -77,6 +77,10 @@ git switch dev && git merge main && git push
 The script runs the checks, sets the version, adds the release to the
 changelog, commits and tags.
 
+Anything worth saying that commit messages do not, write by hand under
+`## [Unreleased]` at the top of `CHANGELOG.md`; at release it joins that
+release's entry.
+
 ## Dependencies
 
 Use well-known, maintained crates rather than writing our own, above all

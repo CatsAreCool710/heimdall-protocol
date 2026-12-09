@@ -6,4 +6,15 @@ commit messages by [git-cliff](https://git-cliff.org); versions follow
 
 ## [Unreleased]
 
-The first version, not yet released.
+The first version of the protocol shared by the server and the apps:
+
+- Two connections per device: the account connection, and an anonymous
+  room connection let in with a blind one-time pass (VOPRF), so the server
+  does not learn who talks to whom.
+- End-to-end encryption: MLS groups (RFC 9420) and SFrame audio (RFC 9605),
+  devices certified by the account's identity key, invitations sealed to
+  the person invited, an encrypted vault for lists and status.
+- Several devices per account, linked with an 8-digit code; a 12-word
+  recovery key; changing keys to shut out a lost device.
+- Channel moderation signed with the channel's admin key: talk limits,
+  taking the floor, kicks, bans, admins and which servers may join.

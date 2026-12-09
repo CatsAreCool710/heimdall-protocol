@@ -32,13 +32,13 @@ jobs:
         shell: bash
 
   msrv:
-    name: Oldest supported Rust (1.88)
+    name: Oldest supported Rust (1.91)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install 1.88 --profile minimal
+      - run: rustup toolchain install 1.91 --profile minimal
       - uses: Swatinem/rust-cache@v2
-      - run: cargo +1.88 check --locked --workspace --all-targets
+      - run: cargo +1.91 check --locked --workspace --all-targets
 
   commits:
     name: Commit messages

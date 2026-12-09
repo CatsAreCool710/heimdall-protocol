@@ -45,3 +45,9 @@ cargo test --workspace
 
 The encryption tests run several devices against a stand-in for the
 server's ordering.
+
+## Contributing
+
+See `CONTRIBUTING.md`: setting up (`scripts/setup-dev.sh`), the `dev` and
+`main` branches, commit messages, the checks that run before each push and
+in CI, versions, the changelog and releases.
