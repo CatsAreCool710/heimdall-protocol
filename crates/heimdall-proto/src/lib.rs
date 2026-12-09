@@ -270,6 +270,9 @@ pub enum ClientMessage {
     EchoStart,
     /// Stop talking to Echo; the playback follows.
     EchoEnd,
+    /// Ask for a ticket that opens a signed-in room connection, for
+    /// channels; answered with `RoomTicket`.
+    RoomTicket,
 }
 
 /// Messages the server sends on an account connection.
@@ -395,6 +398,11 @@ pub enum ServerMessage {
         pending: Vec<PendingSignup>,
         accounts: Vec<AccountInfo>,
     },
+    /// Opens one signed-in room connection, once, within a minute.
+    RoomTicket {
+        #[serde(with = "b64")]
+        ticket: Vec<u8>,
+    },
 }
 
 /// Messages a client sends on its room connection.
@@ -406,6 +414,14 @@ pub enum RoomRequest {
     /// A pass, used up, once the keys checked out. The server answers with
     /// `Ready`.
     Pass { pass: Pass },
+    /// Instead of a pass: a ticket from the account connection. The
+    /// connection is then signed in as that account, and is the only kind
+    /// that opens channels, so the server can keep banned people out of
+    /// them. Contacts' rooms stay on the anonymous connection.
+    Ticket {
+        #[serde(with = "b64")]
+        ticket: Vec<u8>,
+    },
     /// Look up an account's published keys and devices.
     Directory { name: String },
     /// Look up a channel in the directory.

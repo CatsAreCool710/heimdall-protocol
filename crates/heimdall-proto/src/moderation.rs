@@ -136,6 +136,16 @@ pub fn handover_message(room: &str, to: &[u8]) -> Vec<u8> {
 }
 
 impl ChannelState {
+    /// The rules, if the current admin key signed them.
+    pub fn rules(&self) -> Option<Policy> {
+        self.policy.as_ref()?.open(self.admin_key.as_ref()?)
+    }
+
+    /// Whether the account at `address` may be in the channel.
+    pub fn allows(&self, address: &str) -> bool {
+        self.rules().is_none_or(|p| p.allows(address))
+    }
+
     /// Follows the handovers from `known`, an admin key trusted before, to
     /// the current one. False if they do not lead there.
     pub fn follows_from(&self, room: &str, known: &[u8]) -> bool {
