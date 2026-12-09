@@ -607,6 +607,12 @@ pub enum RoomEvent {
         state: moderation::ChannelState,
         talk_limit: u32,
     },
+    /// The channel's rules do not allow this account: it is banned, or its
+    /// server is not allowed. Sent instead of `Opened`, or when new rules
+    /// rule it out; the room is then closed for this connection.
+    Banned {
+        room: String,
+    },
     /// A channel admin put this connection out of the room.
     Kicked {
         room: String,
