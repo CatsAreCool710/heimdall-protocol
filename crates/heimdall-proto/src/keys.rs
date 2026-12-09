@@ -73,7 +73,7 @@ impl DeviceCert {
     }
 }
 
-/// What a room connection signs with a room's auth key to open it.
+/// What a connection signs with a room's auth key to open it.
 pub fn room_proof_message(challenge: &[u8], room: &str) -> Vec<u8> {
     [
         b"heimdall open room v1\0".as_slice(),

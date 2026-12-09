@@ -6,12 +6,12 @@ this one as a git submodule at `protocol/`.
 
 Heimdall is a privacy-first push-to-talk app: channels and contacts, live
 voice with talk tones, and a server you can host yourself. All talk is
-end-to-end encrypted, and the server does not know who talks to whom.
+end-to-end encrypted, so the server cannot hear or read what is said.
 
 ## Layout
 
 - `crates/heimdall-proto`: the wire protocol: messages on the account and
-  room connections, passes, keys and signatures, channel moderation.
+  rooms, keys and signatures, channel moderation.
 - `crates/heimdall-e2ee`: end-to-end encryption for clients: account
   secrets and device linking, MLS groups (RFC 9420), SFrame audio
   (RFC 9605), invitations, recovery keys and channel admin keys. The

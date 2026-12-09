@@ -171,12 +171,12 @@ pub struct InboxItem {
     pub data: Vec<u8>,
 }
 
-/// Messages a client sends on its account connection.
+/// Messages a client sends on its connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
     /// Log in with a password. This or `TokenLogin` must be the first
-    /// message on an account connection. Only send it over TLS (`wss://`).
+    /// message on a connection. Only send it over TLS (`wss://`).
     /// With `device` set, the server also returns a device token in
     /// `Welcome`, so this device can log in again without the password.
     Login {
@@ -268,7 +268,7 @@ pub enum ClientMessage {
     Room { request: RoomRequest },
 }
 
-/// Messages the server sends on an account connection.
+/// Messages the server sends on a connection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {

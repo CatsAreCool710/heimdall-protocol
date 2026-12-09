@@ -8,10 +8,11 @@ commit messages by [git-cliff](https://git-cliff.org); versions follow
 
 The first version of the protocol shared by the server and the apps:
 
-- Connections per device: the account connection; an anonymous room
-  connection let in with a blind one-time pass (VOPRF), so the server does
-  not learn who talks to whom; and a signed-in one for public channels, so
-  the server can keep banned accounts out.
+- One logged-in connection per device, carrying the account and its
+  conversations. Like a Matrix server, the server knows who is in which
+  room, so it can keep banned accounts out; what is said stays end-to-end
+  encrypted. (An earlier draft kept conversations on an anonymous
+  connection let in with blind passes; it was dropped.)
 - End-to-end encryption: MLS groups (RFC 9420) and SFrame audio (RFC 9605),
   devices certified by the account's identity key, invitations sealed to
   the person invited, an encrypted vault for lists and status.

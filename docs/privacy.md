@@ -1,8 +1,11 @@
 # Privacy design
 
 Heimdall is built so that the people running a server cannot hear what is
-said, and cannot tell who talks to whom. This page says how, and where the
-limits are. `docs/encryption.md` covers the audio encryption itself.
+said or read what is kept for you: audio, invitations, your lists and your
+keys are end-to-end encrypted. Like a Matrix or Mastodon server, it does
+know who has an account, which conversations they are in and when they
+talk. This page says what the server keeps and sees, and why.
+`docs/encryption.md` covers the encryption itself.
 
 ## What the server keeps
 
@@ -12,63 +15,38 @@ limits are. `docs/encryption.md` covers the audio encryption itself.
 | Each account's public identity key and its devices' certificates | So others can find a person's devices and check them. |
 | Each account's vault: one encrypted blob | Contacts, channels, verification and status, readable only by the account's own devices. |
 | Each account's recovery copy: the account secret sealed with the recovery key | To get back in without another device. The server cannot open it. |
-| Each account's inbox: sealed notes | Contact invitations. The server cannot see who sent them. |
+| Each account's inbox: sealed notes | Contact invitations. The server sees who sent them, not what they say. |
 | Channel names, and for channels with admins: the public admin key and the signed rules | The public channel directory and its moderation. The rules list banned addresses and admins. |
-| In memory only, while connected: which accounts are in which public channel | To keep banned accounts out. Never stored or logged; gone when they disconnect. |
-| Rooms: an id, an encrypted MLS group, its encrypted commits, whether it can be closed | A conversation. The server cannot tell whose it is. |
-| Room watches: a random name and a push endpoint | To wake a phone when someone talks. Not linked to an account. |
-| Spent passes | So a pass is not used twice. Not linked to anyone. |
+| In memory only, while connected: which accounts have which rooms open | To pass conversations on, and keep banned accounts out of channels. Never stored or logged; gone when they disconnect. |
+| Rooms: an id, an encrypted MLS group, its encrypted commits, whether it can be closed | A conversation. Stored without its members' names. |
+| Room watches: a random name and a push endpoint | To wake a phone when someone talks. Stored without the account. |
 
-It does not keep contact lists, channel memberships, who created what, or
-anything about talk. It knows who is in a public channel only while they
-are connected to it. Logs hold logins and errors, never conversations.
+It does not store contact lists, channel memberships, who created what,
+or anything about talk: your lists live in your sealed vault. But while you
+are connected it knows which rooms you have open, and so who you talk with.
+Logs hold logins and errors, never conversations.
 By default (`[logging] addresses = "failures"`) a client's IP address is
 logged only for failed logins, for tools like fail2ban; `"none"` drops even
-that. Room connections are never logged with an address, and the sample
-nginx config turns its access log off for `/ws`, since account and room
-connections from one address at one moment would link them. The app keeps
+that. Rooms are never logged, and the sample nginx config turns its access
+log off for `/ws`. The app keeps
 its own diagnostic log on your computer only (Options menu: off, normal or
 detailed), never with keys, passwords or audio.
 
-## Two connections
+## One connection
 
-Each device keeps three WebSocket connections to the server.
+Each device keeps one WebSocket connection to the server, logged in. It
+carries the vault, the inbox, linking devices, device certificates, admin
+requests, the Echo test contact, and conversations: group changes,
+presence, talk and audio. Rooms open on it by proving the room's key (see
+Rooms), and the server knows whose connection it is.
 
-- The **account connection** logs in. It carries only what belongs to the
-  account: the vault, the inbox, linking devices, device certificates,
-  passes, admin requests and the Echo test contact.
-- The **room connection** never logs in. It opens with a *pass* and then
-  joins rooms by proving it knows each room's key. Everything about
-  conversations with contacts happens here: group changes, presence, talk
-  and audio, and looking people up and leaving them notes.
-- The **channel connection** is a room connection signed in as the
-  account, with a one-use ticket from the account connection. Public
-  channels open only here, so the server knows who is in them and can keep
-  out anyone their rules ban.
-
-So the server sees a logged-in account doing account things and being in
-public channels, and, separately, anonymous connections in contacts' rooms.
-A stock server cannot link those to the account.
-A server changed to spy could still match them by IP address and timing;
-hiding that needs a relay such as Tor (step C, not built).
-
-### Passes
-
-A pass lets an anonymous connection in without saying who it is. Logged-in
-devices get passes in batches through a VOPRF (RFC 9497, ristretto255): the
-device blinds random values, the server signs them blind, and the device
-unblinds them. When a pass is shown later, the server can check it is one of
-its own but cannot tell which account it went to. Each day has its own key,
-and passes of the last two days are accepted, so a disabled account's
-passes run out within two days. An account gets at most 1000 passes a day.
-A device keeps a few spare passes and uses the oldest, so the pass shown
-was handed out earlier, not seconds before.
-
-The anonymous connection starts by saying hello; the server answers with
-the day's public keys, and only then does the app show its pass. The app
-checks the keys are the ones its account connection got, and hangs up if
-not, so the server cannot mark one person by giving them a key of their own
-and seeing it come back.
+Earlier versions kept conversations on a second, anonymous connection let
+in with blind one-time passes, so the server could not tell who talks to
+whom. That was dropped: it made bans and abuse handling nearly impossible,
+did not fit federation (MIMI expects a room's server to know its members),
+protected little for public channels (anyone, the operator included, can
+join one), and still leaked through IP addresses and timing without a
+relay such as Tor. What is said stays end-to-end encrypted either way.
 
 ## Identity and devices
 
@@ -105,12 +83,12 @@ and seeing it come back.
 ## Contacts and verification
 
 - Adding a contact is just typing their address. The app looks them up in
-  the directory (over the anonymous connection), remembers their identity
+  the directory, remembers their identity
   key the first time ("trust on first use", as SSH does), makes a room for
   the two of you, and leaves a sealed invitation in their inbox.
 - The invitation is sealed to their inbox key (`crypto_box` sealed box) and
-  signed with your identity key. The server sees that someone left a note
-  for them, not who.
+  signed with your identity key. The server sees who left a note for whom,
+  not what it says.
 - When they add you back, they join the room. Once both have, you can talk.
   If both of you add each other at the same moment, the room with the
   smaller id wins on both sides.
@@ -135,14 +113,13 @@ A room is one conversation: a channel, or two contacts.
   the auth key, so the server checks that whoever opens a room first holds
   its key, and nobody can take a room's id ahead of its members), and the
   **wrapping key** (XChaCha20-Poly1305) that seals every MLS message and
-  GroupInfo the server keeps or passes on. The server never sees who is in
-  a room, since credentials are inside what is sealed.
+  GroupInfo the server keeps or passes on. The members' credentials are
+  inside what is sealed, but the server knows which accounts have the room
+  open.
 - Opening a room: the connection signs the server's challenge with the
-  room auth key. Contacts' rooms open on the anonymous connection, public
-  channels on the channel connection, where the server also checks the
-  channel's signed rules against the account: a banned account, or one
-  from a server the rules leave out, is refused, and is put out as soon as
-  new rules say so.
+  room auth key. For a channel the server also checks the channel's signed
+  rules against the account: a banned account, or one from a server the
+  rules leave out, is refused, and is put out as soon as new rules say so.
 - A room for two contacts can be **closed** by either of them, which
   deletes it on the server; the other's app then drops the contact. Channel
   rooms cannot be closed. Leaving a channel just stops following its room
@@ -157,36 +134,33 @@ A room is one conversation: a channel, or two contacts.
 - **Presence and status** travel inside rooms, sealed with the group's keys
   like audio. The server only says that a connection opened or left a room.
 - **Talk**: the server keeps one talker per room, as before, and passes on
-  a sealed note saying who it is. In contacts' rooms it never learns the
-  name; in a public channel it knows which account's connection has the
-  floor.
+  a sealed note saying who it is; it knows whose connection has the floor.
 
 ## Push notifications
 
 A phone that is not connected can ask to be woken when someone talks in a
 room. It opens the room with a **watch**: a random name, tied to a push
-endpoint it registered on its account connection under that name. The
-server stores the name and endpoint with the room, not the account. When
+endpoint it registered under that name. The server stores the name and
+endpoint with the room, not the account. When
 someone talks, it pushes to the room's watches whose devices are not
 listening already; the push itself says only which room. Inbox pushes go to
 the account's devices, since the inbox is the account's own.
 
-## What is still visible
+## What the server sees
 
-- To the server: who has an account, when they log in and from where, how
-  many devices they have, how many invitations they get and how many
-  passes they ask for, which anonymous connections are in which room, and
-  when someone talks in a room. Not whose connections they are.
-- Timing and IP addresses: an account connection and a room connection from
-  the same address at the same moment are likely the same device. A stock
-  server keeps neither in a way that links them, but a server changed to
-  spy could.
-- Public channels: who is in them and who talks when. They are open to
-  anyone with an account, the server's operator included, since their room
-  key comes from the name; hiding their members from the server protected
-  little, and knowing them lets it keep banned people out, as other
-  services do. Invite-only channels with a secret key (not built yet) would
-  stay hidden like contacts, banning by changing the key.
+- Who has an account, when they log in and from where (IP addresses are
+  logged only for failed logins by default), and how many devices they
+  have.
+- Who is in which conversation while connected, so who talks with whom,
+  and when and for how long someone talks. Who leaves an invitation for
+  whom.
+- Public channels' names, admin keys and rules, and who is in them.
+- Not what anyone says, their lists, their status, or their keys: those are
+  sealed on the devices. A server that could read the vault or the audio
+  would need the account's own devices to give their keys away.
+- Invite-only channels with a secret key (not built yet) would keep their
+  conversations sealed the same way; banning there works by changing the
+  key.
 - Members of a conversation share its keys, so one could pass off audio as
   another's.
 - Without verifying, a server could give you a false identity key for

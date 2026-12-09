@@ -131,7 +131,7 @@ impl ChannelAdmin {
         self.0.verifying_key().to_bytes().to_vec()
     }
 
-    /// Signs `action` on a room connection whose challenge is `challenge`.
+    /// Signs `action` on a connection whose challenge is `challenge`.
     pub fn sign_action(&self, challenge: &[u8], room: &str, action: &str) -> Vec<u8> {
         let message = heimdall_proto::keys::channel_admin_message(challenge, room, action);
         self.0.sign(&message).to_bytes().to_vec()

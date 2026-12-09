@@ -150,7 +150,7 @@ Everything an admin does is signed with it:
   version that only goes up, so they cannot be moved to another channel or
   rolled back.
 - **Taking the floor** from whoever is talking, and **putting a
-  connection out** of the room: signed together with the room connection's
+  connection out** of the room: signed together with the connection's
   challenge, so they cannot be replayed on another connection.
 - **Removing an admin** makes a new admin key, signed over by the old one;
   the other admins get the new one. Members keep the chain of handovers, so
@@ -158,9 +158,8 @@ Everything an admin does is signed with it:
   sees is trusted, and later ones only if they follow from it.
 
 The server enforces the longest turn, taking the floor and putting
-connections out by checking signatures. Channels open only on a room
-connection signed in as an account (see `privacy.md`), so the server also
-enforces bans and server rules: it refuses to open the channel for an
+connections out by checking signatures. It knows whose each connection is
+(see `privacy.md`), so it also enforces bans and server rules: it refuses to open the channel for an
 account the rules rule out, and puts it out as soon as new rules do. It
 reads the rules signed by the current admin key or one it was handed on
 from. The members enforce them too: each takes anyone they rule out out of
@@ -188,10 +187,8 @@ them.
 - Members of a conversation share its audio keys, so one member could make
   audio that looks like another's. Who is talking comes from a sealed note
   with the request to talk.
-- For contacts' rooms, the server sees which anonymous connections are in
-  which room, and when and for how long someone talks there; not whose they
-  are. For public channels it sees which accounts are connected and who
-  talks when (see `privacy.md`).
+- The server sees which accounts are in which room while connected, and
+  when and for how long someone talks there (see `privacy.md`).
 - A member who leaves a channel deletes its keys but stays listed in the
   group until another member takes it out, which they only do once its
   account no longer checks out.
@@ -200,10 +197,6 @@ them.
   removal, which happens as soon as one is online.
 - A device that joins while someone is mid-turn may miss the start of that
   turn.
-- Each device keeps a few passes and opens its room connection with the
-  oldest, so the pass shown was not just handed out. The room connection
-  still opens soon after the account connection does, so a server that
-  watches timing closely could guess they belong together.
 - A public channel is open to anyone who knows its name, the server's
   operator included: its room key comes from the name. Bans keep people
   out, but not the server itself.

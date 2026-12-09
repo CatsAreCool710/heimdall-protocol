@@ -9,4 +9,4 @@
 - [ ] `scripts/check.sh` passes (the pre-push hook runs it)
 - [ ] README and docs updated if behaviour changed
 - [ ] An incompatible wire change raises `PROTOCOL_VERSION`, and the server and client are ready for it
-- [ ] Nothing new lets the server, or its logs, learn who talks to whom or what is said
+- [ ] Nothing new lets the server, or its logs, learn what is said or read anyone's lists or keys
