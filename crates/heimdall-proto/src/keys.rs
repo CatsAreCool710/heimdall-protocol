@@ -89,6 +89,14 @@ pub fn verify_room_proof(auth_key: &[u8], challenge: &[u8], room: &str, signatur
     verify(auth_key, &room_proof_message(challenge, room), signature)
 }
 
+/// A fresh random challenge for a connection to sign.
+pub fn random_challenge() -> [u8; 32] {
+    use rand::RngCore;
+    let mut out = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut out);
+    out
+}
+
 /// Checks an Ed25519 signature, refusing malformed keys and signatures.
 pub fn verify(key: &[u8], message: &[u8], signature: &[u8]) -> bool {
     let Ok(key) = <[u8; 32]>::try_from(key) else {

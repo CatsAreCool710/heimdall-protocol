@@ -1,21 +1,18 @@
-//! Heimdall wire protocol, version 6.
+//! Heimdall wire protocol, version 7.
 //!
-//! Each device keeps two WebSocket connections to its server, on the same
-//! URL:
+//! Each device keeps one WebSocket connection to its server. It logs in
+//! ([`ClientMessage::Login`]) and then carries everything: the account's
+//! encrypted vault, its inbox of sealed invitations, linking new devices,
+//! device certificates, admin requests, the Echo test contact, and
+//! conversations. Room requests and events travel wrapped in
+//! [`ClientMessage::Room`] and [`ServerMessage::Room`]; right after login
+//! the server sends [`RoomEvent::Ready`] with the challenge that opens
+//! rooms. The server knows whose connection it is, and so who is in which
+//! room; what is said stays end-to-end encrypted.
 //!
-//! * The **account connection** logs in ([`ClientMessage::Login`]) and
-//!   carries what belongs to the account: its encrypted vault, its inbox of
-//!   sealed invitations, linking new devices, device certificates, passes,
-//!   admin requests, and the Echo test contact.
-//! * The **room connection** never logs in. It says [`RoomRequest::Hello`],
-//!   checks the pass keys it is sent against its account connection's,
-//!   shows a [`Pass`] ([`RoomRequest::Pass`]), and then opens rooms by proving it knows each
-//!   room's key. Conversations happen here: group changes, presence, talk
-//!   and audio. The server cannot tell whose connection it is.
-//!
-//! On both, control messages are WebSocket *text* frames holding JSON, and
-//! audio goes in *binary* frames ([`AudioUp`], [`AudioDown`]), one 20 ms
-//! Opus frame sealed with SFrame (RFC 9605) in each.
+//! Control messages are WebSocket *text* frames holding JSON, and audio goes
+//! in *binary* frames ([`AudioUp`], [`AudioDown`]), one 20 ms Opus frame
+//! sealed with SFrame (RFC 9605) in each.
 //!
 //! See `docs/privacy.md` for the design.
 //!
@@ -37,25 +34,23 @@
 //! 4. Send [`RoomRequest::TalkEnd`]; listeners get [`RoomEvent::TalkEnded`].
 //!    The server also ends a turn past the talk limit, and tells the talker.
 //!
-//! Talk to the [`ECHO`] contact happens on the account connection
-//! ([`ClientMessage::EchoStart`]): the server plays the sealed frames back.
+//! Talk to the [`ECHO`] contact ([`ClientMessage::EchoStart`]) is played
+//! back by the server; its streams have [`ECHO_STREAM`] set.
 //!
 //! Binary keys, MLS messages and sealed notes travel as base64url without
 //! padding.
 
 pub mod keys;
 pub mod moderation;
-pub mod passes;
 
 pub use keys::{
     DeviceCert, IdentityInfo, channel_room_id, channel_room_key, room_id, valid_room,
     verify_room_proof,
 };
-pub use passes::{Pass, PassKey};
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the wire format changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 7;
 
 /// Default TCP port for the server.
 pub const DEFAULT_PORT: u16 = 7373;
@@ -85,6 +80,10 @@ pub const MAX_NOTE: usize = 4096;
 /// The built-in echo test contact. Talk to it and, once you let go, it
 /// plays you back. The name is reserved, so no account can take it.
 pub const ECHO: &str = "Echo";
+
+/// Set in the stream number of Echo's turns, so they never clash with
+/// rooms' streams on the one connection.
+pub const ECHO_STREAM: u32 = 1 << 31;
 
 /// Who a talk turn is for, or where it came from.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -261,18 +260,12 @@ pub enum ClientMessage {
         #[serde(with = "b64")]
         sealed: Vec<u8>,
     },
-    /// Ask for passes: blinded inputs ([`passes::PassRequest`]).
-    PassRequest {
-        #[serde(with = "b64_list")]
-        blinded: Vec<Vec<u8>>,
-    },
     /// Talk to Echo.
     EchoStart,
     /// Stop talking to Echo; the playback follows.
     EchoEnd,
-    /// Ask for a ticket that opens a signed-in room connection, for
-    /// channels; answered with `RoomTicket`.
-    RoomTicket,
+    /// A request about rooms: conversations.
+    Room { request: RoomRequest },
 }
 
 /// Messages the server sends on an account connection.
@@ -302,9 +295,6 @@ pub enum ServerMessage {
         identity: Option<IdentityInfo>,
         #[serde(default)]
         devices: Vec<DeviceCert>,
-        /// Public pass keys of the days whose passes are accepted.
-        #[serde(default)]
-        pass_keys: Vec<PassKey>,
     },
     /// The account's keys changed: another device started over.
     IdentityChanged {
@@ -358,17 +348,6 @@ pub enum ServerMessage {
         #[serde(with = "b64")]
         sealed: Vec<u8>,
     },
-    /// Passes signed with the key of `day`, and the proof.
-    Passes {
-        day: u64,
-        #[serde(with = "b64_list")]
-        evaluated: Vec<Vec<u8>>,
-        #[serde(with = "b64")]
-        proof: Vec<u8>,
-        /// The pass keys now, as at login: a new day brings a new key.
-        #[serde(default)]
-        pass_keys: Vec<PassKey>,
-    },
     /// You may talk to Echo; start sending audio.
     EchoGranted {
         stream: u32,
@@ -391,37 +370,22 @@ pub enum ServerMessage {
         message: String,
     },
     /// For admins: the server's sign-up setting, waiting sign-ups, and
-    /// accounts. Holds nothing about anyone's channels, contacts or talk:
-    /// the server does not know them.
+    /// accounts. Holds nothing about anyone's channels, contacts or talk.
     AdminState {
         signups: SignupMode,
         pending: Vec<PendingSignup>,
         accounts: Vec<AccountInfo>,
     },
-    /// Opens one signed-in room connection, once, within a minute.
-    RoomTicket {
-        #[serde(with = "b64")]
-        ticket: Vec<u8>,
+    /// Something about rooms: conversations.
+    Room {
+        event: RoomEvent,
     },
 }
 
-/// Messages a client sends on its room connection.
+/// Requests about rooms, sent in [`ClientMessage::Room`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RoomRequest {
-    /// The first message. The server answers with `Keys`.
-    Hello { protocol: u32 },
-    /// A pass, used up, once the keys checked out. The server answers with
-    /// `Ready`.
-    Pass { pass: Pass },
-    /// Instead of a pass: a ticket from the account connection. The
-    /// connection is then signed in as that account, and is the only kind
-    /// that opens channels, so the server can keep banned people out of
-    /// them. Contacts' rooms stay on the anonymous connection.
-    Ticket {
-        #[serde(with = "b64")]
-        ticket: Vec<u8>,
-    },
     /// Look up an account's published keys and devices.
     Directory { name: String },
     /// Look up a channel in the directory.
@@ -541,17 +505,11 @@ pub enum RoomRequest {
     Unwatch { room: String, watch: String },
 }
 
-/// Messages the server sends on a room connection.
+/// Events about rooms, sent in [`ServerMessage::Room`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RoomEvent {
-    /// The answer to `Hello`: the pass keys, for the app to check against
-    /// what its account connection was told before it shows a pass, so the
-    /// server cannot give one account keys of its own to spot it by.
-    Keys {
-        pass_keys: Vec<PassKey>,
-    },
-    /// The pass was good. Sign `challenge` to open rooms.
+    /// Sent once, right after login. Sign `challenge` to open rooms.
     Ready {
         #[serde(with = "b64")]
         challenge: Vec<u8>,
@@ -739,27 +697,6 @@ pub(crate) mod b64_opt {
     }
 }
 
-mod b64_list {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    #[derive(Serialize, Deserialize)]
-    struct Wrapped(#[serde(with = "super::b64")] Vec<u8>);
-
-    pub fn serialize<S: Serializer>(list: &[Vec<u8>], s: S) -> Result<S::Ok, S::Error> {
-        list.iter()
-            .map(|b| Wrapped(b.clone()))
-            .collect::<Vec<_>>()
-            .serialize(s)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Vec<u8>>, D::Error> {
-        Ok(Vec::<Wrapped>::deserialize(d)?
-            .into_iter()
-            .map(|Wrapped(b)| b)
-            .collect())
-    }
-}
-
 /// Encodes bytes as base64url without padding.
 pub fn to_b64(bytes: &[u8]) -> String {
     use base64::Engine;
@@ -785,29 +722,6 @@ pub fn valid_key_device(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-}
-
-/// The first message on a connection decides its kind.
-#[derive(Debug)]
-pub enum First {
-    Account(ClientMessage),
-    Room(RoomRequest),
-}
-
-impl First {
-    pub fn from_json(text: &str) -> Result<Self, ProtoError> {
-        let value: serde_json::Value =
-            serde_json::from_str(text).map_err(|e| ProtoError::Json(e.to_string()))?;
-        if value.get("type").and_then(|t| t.as_str()) == Some("hello") {
-            serde_json::from_value(value)
-                .map(First::Room)
-                .map_err(|e| ProtoError::Json(e.to_string()))
-        } else {
-            serde_json::from_value(value)
-                .map(First::Account)
-                .map_err(|e| ProtoError::Json(e.to_string()))
-        }
-    }
 }
 
 /// Who may create an account.
@@ -1127,43 +1041,22 @@ mod tests {
             r#"{"type":"vault_put","version":3,"data":"-_8"}"#
         );
         assert_eq!(ClientMessage::from_json(&put.to_json()).unwrap(), put);
-        let passes = ClientMessage::PassRequest {
-            blinded: vec![vec![1], vec![2, 3]],
-        };
-        assert_eq!(
-            passes.to_json(),
-            r#"{"type":"pass_request","blinded":["AQ","AgM"]}"#
-        );
-        assert_eq!(ClientMessage::from_json(&passes.to_json()).unwrap(), passes);
     }
 
     #[test]
     fn room_messages_roundtrip() {
-        let hello = RoomRequest::Hello { protocol: 6 };
-        let pass = RoomRequest::Pass {
-            pass: Pass {
-                day: 1,
-                input: vec![1],
-                output: vec![2],
-            },
+        let leave = ClientMessage::Room {
+            request: RoomRequest::Leave { room: "r".into() },
         };
-        assert_eq!(RoomRequest::from_json(&pass.to_json()).unwrap(), pass);
-        assert!(matches!(
-            First::from_json(&hello.to_json()).unwrap(),
-            First::Room(_)
-        ));
-        let login = ClientMessage::Login {
-            username: "kim".into(),
-            password: "pw".into(),
-            protocol: 6,
-            device: None,
-            key_device: None,
+        assert_eq!(
+            leave.to_json(),
+            r#"{"type":"room","request":{"type":"leave","room":"r"}}"#
+        );
+        assert_eq!(ClientMessage::from_json(&leave.to_json()).unwrap(), leave);
+        let ready = ServerMessage::Room {
+            event: RoomEvent::Ready { challenge: vec![1] },
         };
-        assert!(matches!(
-            First::from_json(&login.to_json()).unwrap(),
-            First::Account(_)
-        ));
-        assert!(First::from_json(r#"{"type":"hello"}"#).is_err());
+        assert_eq!(ServerMessage::from_json(&ready.to_json()).unwrap(), ready);
 
         let events = [
             RoomEvent::State {
