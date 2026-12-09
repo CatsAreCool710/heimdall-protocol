@@ -136,9 +136,13 @@ pub fn handover_message(room: &str, to: &[u8]) -> Vec<u8> {
 }
 
 impl ChannelState {
-    /// The rules, if the current admin key signed them.
+    /// The rules, signed by the current admin key or one it was handed on
+    /// from. For the server, which checked each handover as it came.
     pub fn rules(&self) -> Option<Policy> {
-        self.policy.as_ref()?.open(self.admin_key.as_ref()?)
+        let policy = self.policy.as_ref()?;
+        std::iter::once(self.admin_key.as_ref()?)
+            .chain(self.handovers.iter().rev().map(|h| &h.from))
+            .find_map(|key| policy.open(key))
     }
 
     /// Whether the account at `address` may be in the channel.
@@ -167,6 +171,39 @@ impl ChannelState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rules_outlast_an_admin_key_handover() {
+        use ed25519_dalek::Signer;
+        let old = ed25519_dalek::SigningKey::from_bytes(&[1; 32]);
+        let new = ed25519_dalek::SigningKey::from_bytes(&[2; 32]);
+        let public = |k: &ed25519_dalek::SigningKey| k.verifying_key().to_bytes().to_vec();
+        let sign = |k: &ed25519_dalek::SigningKey, m: &[u8]| k.sign(m).to_bytes().to_vec();
+        let rules = Policy {
+            room: "r".into(),
+            version: 1,
+            banned: vec!["eve@a.org".into()],
+            ..Policy::default()
+        };
+        let bytes = serde_json::to_vec(&rules).unwrap();
+        let signature = sign(&old, &SignedPolicy::signed_message(&bytes));
+        let to = public(&new);
+        let state = ChannelState {
+            admin_key: Some(to.clone()),
+            handovers: vec![Handover {
+                from: public(&old),
+                signature: sign(&old, &handover_message("r", &to)),
+                to,
+            }],
+            policy: Some(SignedPolicy {
+                policy: bytes,
+                signature,
+            }),
+        };
+        assert_eq!(state.rules(), Some(rules));
+        assert!(!state.allows("eve@a.org"));
+        assert!(state.allows("kim@a.org"));
+    }
 
     #[test]
     fn bans_and_domains() {
