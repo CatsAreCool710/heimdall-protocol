@@ -5,7 +5,8 @@ only on the listeners' devices. The server passes it on without being able
 to open it, and keeps the groups of devices in order without holding any key.
 
 The client side is in `crates/heimdall-e2ee`, the server side in
-`crates/heimdall-server/src/rooms.rs`, and the messages in
+`crates/heimdall-server/src/rooms.rs` in the heimdall-server repository,
+and the messages in
 `crates/heimdall-proto` (protocol version 6). `docs/privacy.md` covers the
 rest: accounts, devices, rooms and what the server can see.
 
