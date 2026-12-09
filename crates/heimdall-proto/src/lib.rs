@@ -583,6 +583,14 @@ pub enum RoomEvent {
         state: moderation::ChannelState,
         talk_limit: u32,
     },
+    /// Rules this connection sent were not newer than the channel's, most
+    /// likely because another admin changed them first. Here is what the
+    /// channel has now, to make the change again on top of.
+    RulesOutdated {
+        room: String,
+        state: moderation::ChannelState,
+        talk_limit: u32,
+    },
     /// A channel admin put this connection out of the room.
     Kicked {
         room: String,
