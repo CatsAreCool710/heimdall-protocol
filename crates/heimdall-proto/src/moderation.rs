@@ -139,13 +139,57 @@ pub fn handover_message(room: &str, to: &[u8]) -> Vec<u8> {
 }
 
 impl ChannelState {
-    /// The rules, signed by the current admin key or one it was handed on
-    /// from. For the server, which checked each handover as it came.
+    /// The rules for the channel whose room id is `room`: signed by the
+    /// current admin key, or by one it was handed on from through
+    /// handovers that check out for this room, and naming this room.
+    pub fn rules_for(&self, room: &str) -> Option<Policy> {
+        let policy = self.policy.as_ref()?;
+        self.admin_keys(room)
+            .iter()
+            .find_map(|key| policy.open(key))
+            .filter(|p| p.room == room)
+    }
+
+    /// The rules, checked as [`ChannelState::rules_for`] does for the room
+    /// they name. Prefer `rules_for` where the room is known: this cannot
+    /// tell whether the rules belong to this channel.
     pub fn rules(&self) -> Option<Policy> {
         let policy = self.policy.as_ref()?;
-        std::iter::once(self.admin_key.as_ref()?)
-            .chain(self.handovers.iter().rev().map(|h| &h.from))
-            .find_map(|key| policy.open(key))
+        let named: Policy = serde_json::from_slice(&policy.policy).ok()?;
+        self.rules_for(&named.room)
+    }
+
+    /// The current admin key, then the keys it was handed on from, newest
+    /// first. The chain is followed forwards from the oldest handover kept,
+    /// as [`ChannelState::follows_from`] does, through handovers signed for
+    /// `room` by the key before; if it does not lead to the current key,
+    /// only the current key counts. Followed backwards it could be forged:
+    /// anyone can sign a handover *to* the current key.
+    ///
+    /// The oldest key kept is taken on trust. The server checked each
+    /// handover as it came; a member should rather follow the chain from a
+    /// key it trusted before, with `follows_from`.
+    fn admin_keys(&self, room: &str) -> Vec<Vec<u8>> {
+        let Some(current) = &self.admin_key else {
+            return Vec::new();
+        };
+        let mut chain = Vec::new();
+        if let Some(first) = self.handovers.first() {
+            chain.push(first.from.clone());
+            for h in &self.handovers {
+                if chain.last() == Some(&h.from)
+                    && !chain.contains(&h.to)
+                    && crate::keys::verify(&h.from, &handover_message(room, &h.to), &h.signature)
+                {
+                    chain.push(h.to.clone());
+                }
+            }
+        }
+        if chain.last() != Some(current) {
+            return vec![current.clone()];
+        }
+        chain.reverse();
+        chain
     }
 
     /// Whether the account at `address` may be in the channel.
@@ -203,9 +247,61 @@ mod tests {
                 signature,
             }),
         };
-        assert_eq!(state.rules(), Some(rules));
+        assert_eq!(state.rules(), Some(rules.clone()));
+        assert_eq!(state.rules_for("r"), Some(rules.clone()));
         assert!(!state.allows("eve@a.org"));
         assert!(state.allows("kim@a.org"));
+
+        // Rules for another channel do not count here.
+        assert_eq!(state.rules_for("other"), None);
+
+        // A handover that was never signed puts nobody in the chain: rules
+        // signed by a key that only claims to have handed over do not count.
+        let eve = ed25519_dalek::SigningKey::from_bytes(&[3; 32]);
+        let eve_rules = Policy {
+            banned: vec!["kim@a.org".into()],
+            ..rules.clone()
+        };
+        let eve_bytes = serde_json::to_vec(&eve_rules).unwrap();
+        let mut forged = state.clone();
+        forged.handovers.push(Handover {
+            from: public(&eve),
+            to: public(&new),
+            signature: vec![0; 64],
+        });
+        forged.policy = Some(SignedPolicy {
+            signature: sign(&eve, &SignedPolicy::signed_message(&eve_bytes)),
+            policy: eve_bytes.clone(),
+        });
+        assert_eq!(forged.rules(), None);
+        assert!(forged.allows("kim@a.org"));
+        // Nor does a handover signed for another room.
+        forged.handovers.pop();
+        forged.handovers.push(Handover {
+            from: public(&eve),
+            to: public(&new),
+            signature: sign(&eve, &handover_message("other", &public(&new))),
+        });
+        assert_eq!(forged.rules_for("r"), None);
+        // Nor one signed properly, but by a key that was never handed the
+        // channel: anyone can sign a handover to the current key.
+        forged.handovers.pop();
+        forged.handovers.push(Handover {
+            from: public(&eve),
+            to: public(&new),
+            signature: sign(&eve, &handover_message("r", &public(&new))),
+        });
+        assert_eq!(forged.rules_for("r"), None);
+        // A broken chain leaves only the current key.
+        let mut broken = state.clone();
+        broken.handovers[0].signature = vec![0; 64];
+        assert_eq!(broken.rules(), None);
+        let current = ed25519_dalek::SigningKey::from_bytes(&[2; 32]);
+        broken.policy = Some(SignedPolicy {
+            signature: sign(&current, &SignedPolicy::signed_message(&eve_bytes)),
+            policy: eve_bytes,
+        });
+        assert_eq!(broken.rules(), Some(eve_rules));
     }
 
     #[test]
