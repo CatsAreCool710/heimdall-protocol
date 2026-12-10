@@ -135,10 +135,8 @@ size cap.
 
 ### In the desktop app (screen reader first)
 
-- Each conversation gets a **message history**: a list below the
-  conversations list, one line per message, such as "Kim, 14:02: on my
-  way". The newest goes at the bottom, and Home and End move through it.
-  Tab reaches it from the list.
+- Each conversation gets a **history list** of text and voice together
+  (see "History on the device" below), such as "Kim, 14:02: on my way".
 - **Ctrl+M** writes a message to the selected conversation: one text field,
   where Enter sends and Escape cancels.
 - **Incoming messages** play the `message` sound. They are spoken ("Kim in
@@ -229,21 +227,18 @@ Two checks made for live audio do not fit a turn that is old on purpose:
   the window. The app says that time ("Kim, 3 hours ago"), never the
   server's, so the server cannot pass an old turn off as a new one.
 
-### In the desktop app
+### Played by hand
 
-- On reconnect, a sound and "4 missed: 2 in General, 2 from Kim". The
-  conversations list says "General, 2 missed".
-- **Ctrl+P** plays the next missed turn in the selected conversation:
-  "Kim, 14:02, 8 seconds", then the audio. **Ctrl+Shift+P** plays the
-  last one again; **Escape** stops.
-- Live talk always comes first: playback pauses for it and carries on
-  after.
-- Turns not heard because of Solo, Busy or a held contact go on the missed
-  list too, so nothing is lost for good.
-- Played turns are marked on the account's devices through the vault, not
-  told to anyone: there are no read receipts.
+Missed turns never play on their own: they wait in the conversation's
+history list, marked missed, until played. On reconnect the
+app plays the `missed` sound and says "4 missed: 2 in General, 2 from
+Kim"; the conversations list says "General, 2 missed". Playing them is
+described under "History on the device".
 
-The terminal client gets `missed [NAME]` and `play [NAME]`.
+Turns not heard because of Solo, Busy or a held contact are marked missed
+too, so nothing is lost for good. Played turns are marked on the
+account's devices through the vault, not told to anyone: there are no
+read receipts.
 
 ### Settings
 
@@ -271,6 +266,65 @@ turns a day, about 22 MB for 24 hours; for a busy server with 20,000
 turns a day, about 900 MB. Thirty days of voice would be 30 times that,
 which is why voice gets the short window.
 
+## History on the device
+
+Each device keeps its own history of every conversation:
+voice turns and text messages, heard live or caught up, sent and
+received. It is what the history list shows, and it outlasts the
+server's window: a turn kept 24 hours on the server stays in the device's
+history until the device's own limit pushes it out.
+
+### What is kept
+
+- **Voice:** each turn's Opus frames, about 30 KB for a 10-second turn,
+  with who, when, how long, and whether it was heard. Your own turns are
+  kept as recorded.
+- **Text:** each message as received or sent.
+- **Where:** in the device's key store, sealed with the device's own local
+  key (as Echo recordings are today), never with the room's keys. Room
+  keys can then be deleted on schedule, while the device's history stays
+  readable on that device only.
+
+### Limits
+
+- A size limit, 200 MB by default (about 6,000 ten-second turns), set in
+  Options. When it is reached the oldest voice goes first; text, being
+  tiny, is kept unless the age limit removes it.
+- An age limit, off by default, for people who want history gone after
+  a week or a month.
+- **Clear history**, for one conversation or all, in the history list's
+  context menu and in Options. Logging out for good deletes it with the
+  keys.
+- "Keep history on this device" can be turned off altogether: then only
+  what the server still holds can be played.
+
+A stolen, unlocked device gives up its history: that is the price of
+keeping one, and why the limits and the off switch exist. History is
+not synced between devices: each keeps what it heard or caught up on.
+
+### The history list (screen reader first)
+
+- Below the conversations list; Tab reaches it. One line per item, oldest
+  at the top, newest at the bottom, where the list opens:
+  - "Kim, 14:02, voice, 8 seconds, missed"
+  - "You, 14:03, voice, 3 seconds"
+  - "Kim, 14:05: on my way"
+- **Enter** plays a voice item or reads a text item. **Escape** stops.
+- **Ctrl+P** plays the next missed turn in the selected conversation,
+  from anywhere in the window; **Ctrl+Shift+P** plays the last played one
+  again.
+- Playing a turn marks it heard. Playback goes on to the next missed turn
+  in the same conversation after a short pause, and stops at the end.
+- Live talk always comes first: playback pauses for it and carries on
+  after.
+- The context menu (Applications key or Shift+F10): play, reply by
+  talking, copy text, mark unheard, delete from this device, clear the
+  conversation's history.
+- Items from the server not fetched yet show as "not downloaded"; Enter
+  downloads and plays them.
+
+The terminal client gets `history [NAME]`, `missed`, and `play [NAME]`.
+
 ## Federation
 
 Following XMPP rather than Matrix: once servers talk to each other, each
@@ -296,14 +350,15 @@ encrypted vault, so it applies to every device of the account.
 
 1. **Nudges.** Small: a note kind, a sound, a key, and the server rate
    limit.
-2. **Live text messages, without server storage.** The note kind, the
-   history list, sending and receiving, and history kept on each device
-   only.
+2. **Device history and live text messages.** The history list, the
+   device's own history of voice and text (with its limits), and the text
+   note kind, sending and receiving. Useful on its own: turns heard live
+   can be played again.
 3. **Stored history and catch-up.** The new room messages, server storage
    and retention, sequence numbers, and per-epoch text keys.
 4. **Missed voice.** Recording, the `[history]` voice settings, `Missed`
-   and `FetchTurn`, keys kept by time, the history path, and playback.
-   Much of it is shared with phase 3.
+   and `FetchTurn`, keys kept by time, the history path, and missed turns
+   in the history list. Much of it is shared with phase 3.
 5. **Moderation and mute.** Removing messages and turns, and muting
    conversations.
 
@@ -316,6 +371,11 @@ encrypted vault, so it applies to every device of the account.
 3. Nudges in channels: never, admins only, or anyone, rate limited?
 4. Should incoming messages be read aloud by default only for the selected
    conversation (recommended), or always?
-5. Missed voice: 24 hours and 50 turns per conversation by default, played
-   by hand (recommended), or played on their own when you come back, like
-   voicemail?
+
+Decided:
+
+- Text and voice: the mixed option, text kept on the server for 30 days
+  and voice for 24 hours (at most 50 turns per conversation), the most
+  set by each server's operator.
+- Missed voice is played by hand, from the history list.
+- Each device keeps its own history of voice and text.
