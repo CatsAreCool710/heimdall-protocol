@@ -544,6 +544,18 @@ fn prune_heard(conn: &mut SqliteConnection, g: &Group) {
     );
 }
 
+/// How many epochs a stored turn may run past the one the server noted at
+/// its start: people joining or leaving while someone talks.
+const MAX_EPOCHS_IN_TURN: u64 = 16;
+
+/// A text message's epoch, in front, and its sealed frame.
+fn split_text(data: &[u8]) -> anyhow::Result<(u64, &[u8])> {
+    let (epoch, sealed) = data
+        .split_first_chunk::<8>()
+        .ok_or_else(|| anyhow!("too short for a text message"))?;
+    Ok((u64::from_be_bytes(*epoch), sealed))
+}
+
 /// Seconds since 1970.
 fn now_secs() -> i64 {
     std::time::SystemTime::now()
@@ -631,15 +643,16 @@ struct Archived {
     text: Option<Zeroizing<Vec<u8>>>,
     voice: Option<Zeroizing<Vec<u8>>>,
     members: Vec<Member>,
+    ended: Option<i64>,
 }
 
 /// The kept keys of a room's epoch: usually one, more if the room was
 /// started over with a new group that reached the same epoch.
 fn archived(conn: &mut SqliteConnection, room: &str, epoch: u64) -> Vec<Archived> {
-    type Row = (Option<Vec<u8>>, Option<Vec<u8>>, String);
+    type Row = (Option<Vec<u8>>, Option<Vec<u8>>, String, Option<i64>);
     let rows: Vec<Row> = block(
         sqlx::query_as(
-            "SELECT text, voice, members FROM heimdall_epochs WHERE room = ? AND epoch = ?",
+            "SELECT text, voice, members, ended FROM heimdall_epochs WHERE room = ? AND epoch = ?",
         )
         .bind(room)
         .bind(epoch as i64)
@@ -647,17 +660,19 @@ fn archived(conn: &mut SqliteConnection, room: &str, epoch: u64) -> Vec<Archived
     )
     .unwrap_or_default();
     rows.into_iter()
-        .map(|(text, voice, members)| Archived {
+        .map(|(text, voice, members, ended)| Archived {
             text: text.map(Zeroizing::new),
             voice: voice.map(Zeroizing::new),
             members: serde_json::from_str(&members).unwrap_or_default(),
+            ended,
         })
         .collect()
 }
 
 /// Opens a frame sealed with a key from `base` without the live replay
 /// checks: for stored history, which is old on purpose. The caller tells
-/// copies apart (text by its id, turns by their sequence number).
+/// copies apart, by the message's id or the turn's id, and checks the
+/// signed time against the window the server keeps.
 fn open_with(
     base: &[u8],
     kind: Kind,
@@ -679,6 +694,7 @@ fn open_with(
     Some(Opened {
         payload: media.payload().to_vec(),
         sender,
+        ended: None,
         counter,
     })
 }
@@ -1004,6 +1020,11 @@ pub struct Opened {
     /// still holds that epoch's keys. Any member could claim another's
     /// place, so this is a hint; signed notes say who is talking.
     pub sender: Option<Member>,
+    /// For a frame opened with a past epoch's keys: when this device saw
+    /// that epoch end (seconds since 1970). A message signed later than
+    /// that, give or take clock drift, was not sent in that epoch: someone
+    /// who kept its keys made it. `None` for the current epoch.
+    pub ended: Option<i64>,
     /// The frame's counter, which is sealed with it, unlike the server's
     /// `seq`. A sender counts its audio frames and its notes apart, each
     /// up by one per frame, so a turn's audio frames have consecutive
@@ -1167,6 +1188,20 @@ impl Device {
         };
         set(&mut conn, "id", &id).await?;
         set(&mut conn, "device_key", &Zeroizing::new(hex(&*device_key))).await?;
+        // How long past epochs' keys are kept, as last set; what ran out
+        // while the app was closed goes now.
+        let windows = get(&mut conn, "history_windows")
+            .await?
+            .and_then(|w| {
+                let (text, voice) = w.split_once(' ')?;
+                Some((
+                    Duration::from_secs(text.parse().ok()?),
+                    Duration::from_secs(voice.parse().ok()?),
+                ))
+            })
+            .unwrap_or((Duration::ZERO, Duration::ZERO));
+        prune_archive(&mut conn, windows);
+        scrub(&mut conn);
         Ok(Device {
             conn,
             path: path.map(Path::to_path_buf),
@@ -1182,7 +1217,7 @@ impl Device {
                 MonotonicCounter::default(),
             ],
             groups: HashMap::new(),
-            windows: (Duration::ZERO, Duration::ZERO),
+            windows,
         })
     }
 
@@ -1399,6 +1434,15 @@ impl Device {
             }
             delete_group(&mut self.conn, &mut g.mls);
         }
+        // The room's last epochs end now: their kept keys go once their
+        // windows are over, like any other's.
+        let _ = block(
+            sqlx::query("UPDATE heimdall_epochs SET ended = ? WHERE room = ? AND ended IS NULL")
+                .bind(now_secs())
+                .bind(room)
+                .execute(&mut self.conn),
+        );
+        prune_archive(&mut self.conn, self.windows);
         scrub(&mut self.conn);
     }
 
@@ -1809,16 +1853,22 @@ impl Device {
         Ok([epoch.to_be_bytes().as_slice(), &sealed].concat())
     }
 
-    /// Opens a text message sealed with [`Device::seal_text`], live or
-    /// stored, with the keys of its epoch, from memory or kept for history
-    /// ([`Device::keep_history_keys`]). There is no replay check: messages
-    /// carry an id, and the app shows each once.
+    /// Opens a live text message sealed with [`Device::seal_text`], with
+    /// the keys of the epochs live audio uses: one sealed in an epoch long
+    /// over was made by someone who kept its keys, and is refused. There is
+    /// no replay check: messages carry an id, and the app shows each once.
     pub fn open_text(&mut self, room: &str, data: &[u8]) -> anyhow::Result<Opened> {
-        let (epoch, sealed) = data
-            .split_first_chunk::<8>()
-            .ok_or_else(|| anyhow!("too short for a text message"))?;
-        let epoch = u64::from_be_bytes(*epoch);
-        self.open_stored(room, epoch, Kind::Text, TEXT_BINDING, sealed)
+        let (epoch, sealed) = split_text(data)?;
+        self.open_kept(room, epoch, Kind::Text, TEXT_BINDING, sealed, false)
+            .ok_or_else(|| anyhow!("a message from an epoch that is over, or tampered with"))
+    }
+
+    /// Opens a stored text message, with the keys of its epoch from memory
+    /// or kept for history ([`Device::keep_history_keys`]). Check the
+    /// signed time against [`Opened::ended`].
+    pub fn open_stored_text(&mut self, room: &str, data: &[u8]) -> anyhow::Result<Opened> {
+        let (epoch, sealed) = split_text(data)?;
+        self.open_kept(room, epoch, Kind::Text, TEXT_BINDING, sealed, true)
             .ok_or_else(|| {
                 anyhow!(
                     "a message from an epoch whose keys this device does not have, or tampered with"
@@ -1855,12 +1905,32 @@ impl Device {
         binding: &[u8],
         data: &[u8],
     ) -> Option<Opened> {
-        // The epoch the frame's key id names: the latest at or before the
-        // one given with the same lowest byte.
+        // The epoch the frame's key id names, near the one the server gave:
+        // the talker may have been behind when the turn started, or moved
+        // on during it (someone joined mid-turn).
         let frame = EncryptedFrame::try_with_meta_data(data, binding).ok()?;
         let key_id = frame.header().key_id();
-        let lsb = MlsKeyId::from_key_id(key_id, key_id_bits()).epoch_lsb();
-        let epoch = epoch.checked_sub(u64::from((epoch as u8).wrapping_sub(lsb as u8)))?;
+        let lsb = MlsKeyId::from_key_id(key_id, key_id_bits()).epoch_lsb() as u8;
+        let before = epoch.checked_sub(u64::from((epoch as u8).wrapping_sub(lsb)));
+        let ahead = u64::from(lsb.wrapping_sub(epoch as u8));
+        let after = (ahead > 0 && ahead <= MAX_EPOCHS_IN_TURN).then(|| epoch + ahead);
+        [before, after]
+            .into_iter()
+            .flatten()
+            .find_map(|e| self.open_kept(room, e, kind, binding, data, true))
+    }
+
+    /// Opens a frame with the keys of exactly `epoch`: from memory, and if
+    /// `kept`, from those kept for history.
+    fn open_kept(
+        &mut self,
+        room: &str,
+        epoch: u64,
+        kind: Kind,
+        binding: &[u8],
+        data: &[u8],
+        kept: bool,
+    ) -> Option<Opened> {
         let pick = |text: &[u8], voice: &[u8]| -> Zeroizing<Vec<u8>> {
             Zeroizing::new(match kind {
                 Kind::Text => text.to_vec(),
@@ -1868,16 +1938,33 @@ impl Device {
             })
         };
         // The epoch's keys in memory first, then those kept on disk.
+        let mut in_memory = None;
         if let Some(g) = self.group(room)
             && let Some(keys) = g.epochs.iter().find(|k| k.epoch == epoch)
         {
             let base = pick(&keys.text, &keys.base);
             let members = &keys.members;
-            if let Some(opened) = open_with(&base, kind, epoch, binding, data, &|leaf| {
+            let current = g.mls.epoch().as_u64() == epoch;
+            in_memory = open_with(&base, kind, epoch, binding, data, &|leaf| {
                 members.get(&leaf).cloned()
-            }) {
-                return Some(opened);
+            })
+            .map(|o| (o, current));
+        }
+        if let Some((mut opened, current)) = in_memory {
+            if !current {
+                // Over, but recently: when this device saw it end.
+                opened.ended = Some(
+                    archived(&mut self.conn, room, epoch)
+                        .iter()
+                        .filter_map(|a| a.ended)
+                        .max()
+                        .unwrap_or_else(now_secs),
+                );
             }
+            return Some(opened);
+        }
+        if !kept {
+            return None;
         }
         for kept in archived(&mut self.conn, room, epoch) {
             let base = match kind {
@@ -1889,8 +1976,11 @@ impl Device {
             let found = open_with(&base, kind, epoch, binding, data, &|leaf| {
                 members.iter().find(|m| m.leaf == leaf).cloned()
             });
-            if found.is_some() {
-                return found;
+            if let Some(mut opened) = found {
+                // Kept but not over: the group itself is gone from here
+                // (left), so it ended no later than now.
+                opened.ended = Some(kept.ended.unwrap_or_else(now_secs));
+                return Some(opened);
             }
         }
         None
@@ -1905,6 +1995,13 @@ impl Device {
     /// needs.
     pub fn keep_history_keys(&mut self, text: Duration, voice: Duration) {
         self.windows = (text, voice);
+        // Kept, so that after a restart keys are neither dropped before the
+        // app says again nor kept longer.
+        let _ = block(set(
+            &mut self.conn,
+            "history_windows",
+            &format!("{} {}", text.as_secs(), voice.as_secs()),
+        ));
         prune_archive(&mut self.conn, self.windows);
         scrub(&mut self.conn);
     }
@@ -2038,6 +2135,7 @@ impl Device {
         Ok(Opened {
             payload: media.payload().to_vec(),
             sender,
+            ended: None,
             counter,
         })
     }

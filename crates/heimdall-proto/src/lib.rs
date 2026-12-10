@@ -201,6 +201,10 @@ pub struct Retention {
     pub voice_count: u32,
 }
 
+fn no_history() -> Retention {
+    Retention::NONE
+}
+
 impl Retention {
     /// Nothing kept: live only.
     pub const NONE: Retention = Retention {
@@ -251,8 +255,21 @@ pub const MAX_TEXT_CHARS: usize = 2000;
 /// Longest announcement or message of the day, in characters.
 pub const MAX_ANNOUNCEMENT_CHARS: usize = 2000;
 
-/// Most stored items one `History` answer holds.
+/// Most stored items one `History` or `Missed` answer holds.
 pub const MAX_HISTORY_BATCH: u32 = 200;
+
+/// Most bytes of stored items one `History` or `Missed` answer holds, so
+/// it fits one frame of the connection with room to spare; the server ends
+/// the batch early (with `more`) rather than go past it.
+pub const MAX_HISTORY_BYTES: usize = 512 * 1024;
+
+/// Most bytes of sealed frames the server keeps of one turn, so a stored
+/// turn fits one `Turn` answer: minutes of speech at the bitrates the apps
+/// use. Frames past it are relayed live but not kept.
+pub const MAX_STORED_TURN: usize = 640 * 1024;
+
+/// Longest welcome message in a channel's rules, in characters.
+pub const MAX_WELCOME_CHARS: usize = 2000;
 
 /// Largest sealed text message, in bytes: the text, its padding, the
 /// signature and the sealing.
@@ -439,8 +456,9 @@ pub enum ServerMessage {
         /// The server's message of the day, if it has one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         motd: Option<String>,
-        /// The most history the server keeps.
-        #[serde(default)]
+        /// The most history the server keeps. Devices keep past epochs'
+        /// keys this long at most, so a server that does not say keeps none.
+        #[serde(default = "no_history")]
         history: Retention,
         /// What this account asked its server to keep for it
         /// ([`ClientMessage::SetKeep`]).
@@ -1169,10 +1187,13 @@ pub enum RoomEvent {
         messages: Vec<StoredMessage>,
         more: bool,
     },
-    /// Answer to `Missed`: stored voice turns, oldest first.
+    /// Answer to `Missed`: stored voice turns, oldest first. `more` says
+    /// there are others after the last.
     Missed {
         room: String,
         turns: Vec<TurnInfo>,
+        #[serde(default)]
+        more: bool,
     },
     /// Answer to `FetchTurn`: the turn's sealed talk note and its sealed
     /// frames in order, and the group epoch it was recorded in. Sent on the
@@ -1192,7 +1213,10 @@ pub enum RoomEvent {
         room: String,
         turn: TurnInfo,
     },
-    /// A stored message or turn was deleted: stop showing it.
+    /// A stored message or turn was deleted from the server. Devices stop
+    /// offering to fetch it, but keep their own copy unless its sender or
+    /// a channel admin also says so in a signed note: the server alone
+    /// cannot delete what a device kept.
     Removed {
         room: String,
         seq: u64,

@@ -854,11 +854,19 @@ async fn stored_history_opens_after_the_group_moves_on_and_a_restart() {
     drop(kim);
 
     // After a restart, the kept keys still open the stored message and turn,
-    // and a stored turn plays as often as asked.
+    // and a stored turn plays as often as asked; the windows were kept.
     let mut kim = Device::open(Some(&path)).await.unwrap();
     kim.bind("kim@example.org").await.unwrap();
-    kim.keep_history_keys(Duration::from_secs(3600), Duration::from_secs(3600));
-    assert_eq!(kim.open_text(&room(), &text).unwrap().payload, b"on my way");
+    let stored = kim.open_stored_text(&room(), &text).unwrap();
+    assert_eq!(stored.payload, b"on my way");
+    assert!(stored.ended.is_some(), "it says when its epoch ended");
+    // Live, a message from an epoch long over is refused: whoever sent it
+    // kept keys they should not use.
+    assert!(kim.open_text(&room(), &text).is_err());
+    // A text message's epoch must be exact.
+    let mut moved = text.clone();
+    moved[..8].copy_from_slice(&2u64.to_be_bytes());
+    assert!(kim.open_stored_text(&room(), &moved).is_err());
     for _ in 0..2 {
         let played = kim.open_stored_audio(&room(), 1, &turn, &frame).unwrap();
         assert_eq!(played.payload, b"opus");
@@ -876,19 +884,20 @@ async fn stored_history_opens_after_the_group_moves_on_and_a_restart() {
     assert!(kim.open_stored_note(&room(), 1, &frame).is_none());
     // The server's epoch may be ahead of the talker's: the key id tells.
     assert!(kim.open_stored_audio(&room(), 2, &turn, &frame).is_some());
-    assert!(kim.open_stored_audio(&room(), 0, &turn, &frame).is_none());
+    // Or behind: the talker moved on during the turn (someone joined).
+    assert!(kim.open_stored_audio(&room(), 0, &turn, &frame).is_some());
     // A note cannot pass for a text message, nor the other way round.
     let mut forged = 1u64.to_be_bytes().to_vec();
     forged.extend_from_slice(&note);
-    assert!(kim.open_text(&room(), &forged).is_err());
+    assert!(kim.open_stored_text(&room(), &forged).is_err());
     assert!(kim.open_stored_note(&room(), 1, &text[8..]).is_none());
 
     // With the windows closed, the old keys go: text and voice apart.
     kim.keep_history_keys(Duration::from_secs(3600), Duration::ZERO);
     assert!(kim.open_stored_audio(&room(), 1, &turn, &frame).is_none());
-    assert!(kim.open_text(&room(), &text).is_ok());
+    assert!(kim.open_stored_text(&room(), &text).is_ok());
     kim.keep_history_keys(Duration::ZERO, Duration::ZERO);
-    assert!(kim.open_text(&room(), &text).is_err());
+    assert!(kim.open_stored_text(&room(), &text).is_err());
     // The current epoch's keys are kept whatever the windows.
     let now = bo_current(&mut bo, &server);
     assert_eq!(kim.open_text(&room(), &now).unwrap().payload, b"now");
@@ -899,6 +908,10 @@ async fn stored_history_opens_after_the_group_moves_on_and_a_restart() {
     kim.bind("kim@example.org").await.unwrap();
     // The group itself is still there, so the current epoch opens from it.
     assert_eq!(kim.open_text(&room(), &now).unwrap().payload, b"now");
+    // Leaving ends its last epoch too: with no window, its keys go at once.
+    kim.keep_history_keys(Duration::ZERO, Duration::ZERO);
+    kim.forget(&room());
+    assert!(kim.open_stored_text(&room(), &now).is_err());
 }
 
 /// Bo, caught up, writes "now" in the current epoch.

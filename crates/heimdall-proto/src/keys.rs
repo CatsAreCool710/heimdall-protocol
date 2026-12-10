@@ -161,6 +161,20 @@ pub fn channel_admin_message(challenge: &[u8], room: &str, action: &str) -> Vec<
     .concat()
 }
 
+/// What a channel admin signs to delete a message or turn for everyone,
+/// for members to check: the room and the item's own id (a message's id or
+/// a turn's id), with no connection challenge, since members check it
+/// later, wherever it reaches them.
+pub fn item_removal_message(room: &str, uid: &str) -> Vec<u8> {
+    [
+        b"heimdall channel removal v1\0".as_slice(),
+        room.as_bytes(),
+        b"\0",
+        uid.as_bytes(),
+    ]
+    .concat()
+}
+
 /// HKDF-SHA256 with no salt.
 pub fn derive(secret: &[u8], label: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
