@@ -420,6 +420,16 @@ an admin changes or removes it.
 Members hear it when they join the channel, and when it changes; the
 channel's context menu has "Welcome message" to read it again.
 
+### Only for those who may
+
+Every admin command in this proposal (announcing, the message of the
+day, channel nudges, pinning a welcome message, removing messages) is
+offered only to people who may use it: the Admin menu only to server
+admins, channel commands only on channels the device administers, and the
+terminal client's help likewise. Rights given or taken while logged in
+show at once (`ServerMessage::AdminChanged`, and the channel list's admin
+flag).
+
 ## Mute
 
 Both features need a way to quiet someone: a per-conversation **Mute** for
