@@ -132,6 +132,9 @@ pub struct ChannelInfo {
     /// ban and set the channel's rules.
     #[serde(default)]
     pub admin: bool,
+    /// Invite-only: its members invite others; it is not in the directory.
+    #[serde(default)]
+    pub private: bool,
 }
 
 /// A person in your contact list.
