@@ -1,6 +1,7 @@
-# Proposal: text messages and nudges
+# Proposal: text messages, missed voice and nudges
 
-Status: proposal, not built. Heimdall is unreleased, so this stays
+Status: proposal, not built. The mixed option is the one proposed: text
+kept for 30 days, voice for 24 hours. Heimdall is unreleased, so this stays
 protocol version 1.
 
 ## What it adds
@@ -9,8 +10,14 @@ protocol version 1.
   message) and in channels. End-to-end encrypted like audio. The server
   stores them, sealed, for a limited time, so a device that was offline
   catches up.
+- **Missed voice**: talk turns kept for a short time (24 hours, at most
+  the last 50 per conversation, by default), so a device that was offline
+  can play what it missed. The server keeps them sealed and cannot listen.
 - **Nudges**: a short "Kim nudged you" alert to get a contact's attention
   before talking, with its own sound. Live only, never stored.
+
+In short: text is cheap and kept for weeks, voice is large and kept for a
+day, and each server's operator sets the most for both.
 
 Both fit the model the apps already use. Each conversation already has an
 MLS group and a room, and the apps already post sealed, signed notes there
@@ -150,8 +157,133 @@ TEXT`, and `history [NAME]`, and prints incoming messages as lines.
 
 ### New sounds
 
-These are added to the sound packs: `message` (received), `message_sent`
-and `nudge`.
+These are added to the sound packs: `message` (received), `message_sent`,
+`nudge` and `missed` (missed voice waiting, on reconnect).
+
+## Missed voice
+
+### Recording
+
+Talk turns are already sealed on the talker's device, bound to the turn
+(see "Turns" in `encryption.md`). While relaying a turn, the server also
+appends each sealed frame to a recording. When the turn ends it stores:
+
+- the room, a sequence number and the time;
+- the sealed talk note that announced the turn (who is talking, signed by
+  their device);
+- the sealed frames, with their numbers.
+
+That is about 45 KB for a 10-second turn (24 kbit/s Opus plus the
+encryption overhead). Frames lost on the way up are missing from the
+recording too; over QUIC that is rare, and the decoder covers small gaps
+as it does live.
+
+A turn is not stored when the room's rules or the talker say not to (see
+Settings), or when it is shorter than half a second (a stray key press).
+
+### Keeping and deleting
+
+- A sweep every minute deletes turns older than the window (24 hours by
+  default) and beyond the newest 50 of each conversation.
+- A server-wide disk cap drops the oldest turns first.
+- At most that is about 2.5 MB per conversation.
+- Deleting a room deletes its turns; an admin removing a turn works as for
+  text messages (`RemoveMessage`).
+
+### Catching up
+
+Each device remembers the last turn it heard in each room. Turns heard
+live count, so they are never fetched again.
+
+- `RoomRequest::Missed { room, after }`: the server answers with
+  `RoomEvent::Missed { room, turns }`, a list of `{ seq, at, millis, size }`
+  for the turns after `after`.
+- `RoomRequest::FetchTurn { room, seq }`: the server sends the turn's note
+  and frames on the reliable stream (never as datagrams), as
+  `RoomEvent::Turn { room, seq, note, frames }`.
+
+A turn is downloaded only when it is played, which saves phone data.
+Fetching all of them on Wi-Fi can come later as an option.
+
+### Keys
+
+Today a device keeps the keys of its room's current epoch and the two
+before it. A busy channel can pass more epochs than that in a day, so
+audio keys are kept by time instead: every epoch younger than the window,
+deleted after it. Someone who steals a device can then hear at most the
+last 24 hours, the same window the server keeps. A device that joined
+after a turn cannot play it: that is the MLS rule.
+
+The same applies to text with its own, longer window (option 1 above).
+
+### Opening a stored turn
+
+Two checks made for live audio do not fit a turn that is old on purpose:
+
+- **Replay:** live audio refuses frames already seen. Stored turns open
+  through a separate history path that still authenticates every frame
+  and its turn binding, but neither checks nor raises the live replay
+  counters.
+- **Freshness:** a live talk note must be recent. A stored turn's note
+  is checked against its own signed time instead, which must fall within
+  the window. The app says that time ("Kim, 3 hours ago"), never the
+  server's, so the server cannot pass an old turn off as a new one.
+
+### In the desktop app
+
+- On reconnect, a sound and "4 missed: 2 in General, 2 from Kim". The
+  conversations list says "General, 2 missed".
+- **Ctrl+P** plays the next missed turn in the selected conversation:
+  "Kim, 14:02, 8 seconds", then the audio. **Ctrl+Shift+P** plays the
+  last one again; **Escape** stops.
+- Live talk always comes first: playback pauses for it and carries on
+  after.
+- Turns not heard because of Solo, Busy or a held contact go on the missed
+  list too, so nothing is lost for good.
+- Played turns are marked on the account's devices through the vault, not
+  told to anyone: there are no read receipts.
+
+The terminal client gets `missed [NAME]` and `play [NAME]`.
+
+### Settings
+
+- **Server**, a `[history]` section: `voice_hours` (24 by default; 0
+  turns missed voice off), `voice_turns_per_conversation` (50) and
+  `voice_total_mb` (a disk cap). The text settings go there too:
+  `text_days` and `text_per_conversation`.
+- **Channel admins:** a shorter window, or none, in the signed channel
+  rules; never longer than the server allows.
+- **Private conversations:** the shorter of the two people's settings.
+- **Per person:** "Don't keep my voice", sent with each turn's start. An
+  honest server obeys it. A dishonest one could keep the sealed copy, but
+  could still never play it, and the keys are gone after the window.
+
+### What the server learns
+
+Nothing about the audio itself. Beyond what it sees today (who talks
+where, when and for how long), it learns which device fetched which turn,
+which is close to a read receipt, seen by the server only.
+
+### Cost
+
+About 45 KB per 10-second turn. For a community of 50 people with 500
+turns a day, about 22 MB for 24 hours; for a busy server with 20,000
+turns a day, about 900 MB. Thirty days of voice would be 30 times that,
+which is why voice gets the short window.
+
+## Federation
+
+Following XMPP rather than Matrix: once servers talk to each other, each
+person's own server stores text and missed voice for its own users. A
+server never holds history for people who are not its users, each
+person's retention is set by an operator they chose, and deleting happens
+on servers they trust. Each server records the turns its users missed as
+it relays them.
+
+Message keys are not backed up to the server (Matrix's key backup):
+history reads only on devices that were in the conversation at the time,
+for the window. That keeps forward secrecy, at the cost of history on a
+brand new device.
 
 ## Mute
 
@@ -169,7 +301,11 @@ encrypted vault, so it applies to every device of the account.
    only.
 3. **Stored history and catch-up.** The new room messages, server storage
    and retention, sequence numbers, and per-epoch text keys.
-4. **Moderation and mute.** Removing messages, and muting conversations.
+4. **Missed voice.** Recording, the `[history]` voice settings, `Missed`
+   and `FetchTurn`, keys kept by time, the history path, and playback.
+   Much of it is shared with phase 3.
+5. **Moderation and mute.** Removing messages and turns, and muting
+   conversations.
 
 ## Questions to decide
 
@@ -180,3 +316,6 @@ encrypted vault, so it applies to every device of the account.
 3. Nudges in channels: never, admins only, or anyone, rate limited?
 4. Should incoming messages be read aloud by default only for the selected
    conversation (recommended), or always?
+5. Missed voice: 24 hours and 50 turns per conversation by default, played
+   by hand (recommended), or played on their own when you come back, like
+   voicemail?
