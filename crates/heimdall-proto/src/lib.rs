@@ -874,6 +874,15 @@ pub enum RoomRequest {
             with = "serde_with::As::<Option<crate::B64>>"
         )]
         admin: Option<Vec<u8>>,
+        /// For a turn the server records: the SHA-256 of a token only the
+        /// talker's device can make, which deletes it ([`RoomRequest::Remove`]).
+        /// The server stores this rather than who talked.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
+        owner: Option<Vec<u8>>,
     },
     /// A channel admin publishes the channel's rules, signed with its
     /// admin key. The version must go up.
@@ -925,6 +934,14 @@ pub enum RoomRequest {
         room: String,
         #[serde(with = "serde_with::As::<crate::B64>")]
         data: Vec<u8>,
+        /// As for [`RoomRequest::TalkStart`]: the hash of the token that
+        /// deletes it, stored instead of who sent it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
+        owner: Option<Vec<u8>>,
     },
     /// Ask for stored text messages after `after` (a sequence number, 0
     /// for all), oldest first, at most `limit` ([`MAX_HISTORY_BATCH`]).
@@ -937,9 +954,9 @@ pub enum RoomRequest {
     Missed { room: String, after: u64 },
     /// Download one stored voice turn.
     FetchTurn { room: String, seq: u64 },
-    /// Delete a stored message or turn. Its poster may delete their own; a
-    /// channel admin any, with `admin` signed with its admin key (action
-    /// `remove <seq>`).
+    /// Delete a stored message or turn: its sender with `token`, whose
+    /// SHA-256 is the `owner` it was sent with; a channel admin any, with
+    /// `admin` signed with its admin key (action `remove <seq>`).
     Remove {
         room: String,
         seq: u64,
@@ -949,6 +966,12 @@ pub enum RoomRequest {
             with = "serde_with::As::<Option<crate::B64>>"
         )]
         admin: Option<Vec<u8>>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
+        token: Option<Vec<u8>>,
     },
     /// How much of a contact conversation's history to keep. Either person
     /// may set it, and the lower of the two settings holds for both.
