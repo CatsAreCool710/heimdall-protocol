@@ -2,7 +2,8 @@
 //!
 //! Each device keeps one connection to its server: QUIC first, a WebSocket
 //! when UDP does not get through (see [Transports](#transports)). It logs in
-//! ([`ClientMessage::Login`]) and then carries everything: the account's
+//! ([`ClientMessage::LoginStart`], an OPAQUE password login, or
+//! [`ClientMessage::TokenLogin`]) and then carries everything: the account's
 //! encrypted vault, its inbox of sealed invitations, linking new devices,
 //! device certificates, admin requests, the Echo test contact, and
 //! conversations. Room requests and events travel wrapped in
@@ -61,11 +62,16 @@
 
 pub mod keys;
 pub mod moderation;
+pub mod names;
+pub mod security;
+
+pub use security::{PasskeyInfo, SecurityEvent, SecurityRequest, SecurityStatus};
 
 pub use keys::{
-    DeviceCert, IdentityInfo, channel_room_id, channel_room_key, room_id, valid_room,
-    verify_room_proof,
+    DeviceCert, DeviceList, IdentityInfo, SignedDeviceList, channel_room_id, channel_room_key,
+    room_id, valid_room, verify_room_proof,
 };
+pub use names::{channel_key, user_key, validate_channel_name, validate_username};
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the wire format changes incompatibly.
@@ -128,8 +134,8 @@ pub struct ChannelInfo {
     pub name: String,
     /// Members of the channel who are online right now, including you.
     pub online: u32,
-    /// This device holds the channel's current admin key: it may kick,
-    /// ban and set the channel's rules.
+    /// This account is one of the channel's admins: it may kick, ban and
+    /// set the channel's rules, signing with its own identity key.
     #[serde(default)]
     pub admin: bool,
     /// Invite-only: its members invite others; it is not in the directory.
@@ -147,7 +153,7 @@ pub struct ContactInfo {
     /// What they set, while online.
     #[serde(default)]
     pub status: Status,
-    /// You compared safety numbers with them and marked them verified.
+    /// You compared safety words with them and marked them verified.
     #[serde(default)]
     pub verified: bool,
 }
@@ -286,8 +292,8 @@ pub const MOVED_ROOM_DAYS: u64 = 90;
 
 /// The new room's key when a channel moves, sealed with the old room's
 /// keys for the members of the epoch it was sealed in
-/// ([`RoomRequest::MoveChannel`]). The move itself is signed by the
-/// channel's admin key outside the note ([`keys::channel_move_message`]),
+/// ([`RoomRequest::MoveChannel`]). The move itself is signed by one of
+/// the channel's admins outside the note ([`keys::channel_move_message`]),
 /// so a member who cannot open the note can still tell that the admins
 /// moved the channel; a member who can checks that the key is the new
 /// room's.
@@ -457,13 +463,18 @@ pub struct InboxItem {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
-    /// Log in with a password. This or `TokenLogin` must be the first
-    /// message on a connection. Only send it over TLS (`wss://`).
-    /// With `device` set, the server also returns a device token in
-    /// `Welcome`, so this device can log in again without the password.
-    Login {
+    /// Log in with a password: the first step of an OPAQUE login (RFC
+    /// 9807, through the `heimdall-opaque` crate), so the password itself
+    /// never leaves the device. `request` is the client's first OPAQUE
+    /// message. This, `TokenLogin` or `SignupStart` must be the first
+    /// message on a connection, only over TLS (`wss://`). Answered with
+    /// `LoginChallenge`, or an `Error`. With `device` set, the server also
+    /// returns a device token in `Welcome`, so this device can log in again
+    /// without the password.
+    LoginStart {
         username: String,
-        password: String,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        request: Vec<u8>,
         protocol: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<String>,
@@ -471,6 +482,20 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key_device: Option<String>,
     },
+    /// The last step of a password login: the client's last OPAQUE
+    /// message, which proves it knows the password. Answered with
+    /// `Welcome`; with `SecondFactorNeeded` when the account has a second
+    /// factor turned on; or with an `Error` (a wrong password, as an
+    /// unknown account, is "wrong username or password").
+    LoginFinish {
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        finalization: Vec<u8>,
+    },
+    /// After `SecondFactorNeeded`: the 6-digit code from the person's
+    /// authenticator app, or one of their backup codes. Answered with
+    /// `Welcome`, with `SecondFactorNeeded` again (and a `problem`) to try
+    /// once more, or with an `Error`.
+    LoginCode { code: String },
     /// Log in with a device token, or with a one-time link token from the
     /// account web page. A link token is used up, and with `device` set the
     /// server returns a device token in `Welcome` in its place.
@@ -483,16 +508,17 @@ pub enum ClientMessage {
         key_device: Option<String>,
     },
     /// Ask for an account and, once it is made, log in with it, as
-    /// `Login` does: the first message on a connection, only over TLS.
-    /// The server's sign-up setting ([`SignupMode`]) decides, unless
-    /// `invite` holds a valid server invitation ([`InviteRequest`]),
-    /// which lets the account in even when sign-ups are closed or need
-    /// approval. Answered with `Welcome`, as a login; with
-    /// `SignupPending` when an admin must approve it first (then the
-    /// connection closes); or with an `Error` saying why not.
-    Signup {
+    /// `LoginStart` does: the first message on a connection, only over
+    /// TLS. `request` starts setting the password with OPAQUE. The
+    /// server's sign-up setting ([`SignupMode`]) decides, unless `invite`
+    /// holds a valid server invitation ([`InviteRequest`]), which lets the
+    /// account in even when sign-ups are closed or need approval. Answered
+    /// with `SignupChallenge`, or an `Error` saying why not (such as a
+    /// name that is taken). Nothing is made until `SignupFinish`.
+    SignupStart {
         username: String,
-        password: String,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        request: Vec<u8>,
         protocol: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         invite: Option<String>,
@@ -503,6 +529,15 @@ pub enum ClientMessage {
         device: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key_device: Option<String>,
+    },
+    /// The last step of a sign-up: the OPAQUE registration record, which
+    /// the server keeps in place of a password. The account is made and
+    /// logged in: answered with `Welcome`; with `SignupPending` when an
+    /// admin must approve it first (then the connection closes); or with
+    /// an `Error`.
+    SignupFinish {
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        record: Vec<u8>,
     },
     /// Log a device out for good: its device token and certificate go.
     /// Without `device`, this one; with it, another of the account's
@@ -515,11 +550,30 @@ pub enum ClientMessage {
     /// Ask which devices stay logged in to this account; answered with
     /// `DeviceList`.
     ListDevices,
-    /// Change the account's password. As on the account web page, every
-    /// other device and browser is logged out; this connection stays,
-    /// and its device token (if it has one) is replaced: the answer is
-    /// `PasswordChanged`, or an `Error`.
-    ChangePassword { old: String, new: String },
+    /// Change the account's password: an OPAQUE login with the current
+    /// password (`login`) and the start of setting the new one
+    /// (`registration`), together. Answered with `PasswordChallenge`, or an
+    /// `Error`.
+    ChangePasswordStart {
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        login: Vec<u8>,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        registration: Vec<u8>,
+    },
+    /// The last step of a password change: the login's last message,
+    /// proving the current password, and the new password's registration
+    /// record. As on the account web page, every other device and browser
+    /// is logged out; this connection stays, and its device token (if it
+    /// has one) is replaced: the answer is `PasswordChanged`, or an `Error`.
+    ChangePasswordFinish {
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        login: Vec<u8>,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        record: Vec<u8>,
+    },
+    /// The account's second factors (an authenticator app, passkeys,
+    /// backup codes) and approving a browser's login from here.
+    Security { request: SecurityRequest },
     /// Server invitations: codes that let someone sign up.
     Invite { request: InviteRequest },
     /// Get push notifications about the inbox on this device while it is
@@ -546,6 +600,12 @@ pub enum ClientMessage {
     },
     /// Publish this device's certificate, signed by the identity key.
     SetDevice { cert: DeviceCert },
+    /// Publish the account's list of its devices, signed by the identity
+    /// key ([`keys::DeviceList`]). The server checks the signature and
+    /// that the version is newer than the one it has, keeps the list as
+    /// it is, and hands it on with the account's keys. Answered with
+    /// `Devices`.
+    SetDeviceList { list: SignedDeviceList },
     /// Ask for the vault; answered with `Vault`.
     VaultGet,
     /// Keep the account secret sealed with a recovery key, replacing any
@@ -603,7 +663,8 @@ pub enum ServerMessage {
     /// account may send `Admin` requests. `device_token` is set when one was
     /// asked for: keep it secret, as it logs in as you. `identity` is the
     /// account's published keys, `None` before its first device sets them,
-    /// and `devices` its devices' certificates.
+    /// `devices` its devices' certificates, and `device_list` the list of
+    /// them the account itself signed.
     Welcome {
         name: String,
         address: String,
@@ -620,6 +681,8 @@ pub enum ServerMessage {
         identity: Option<IdentityInfo>,
         #[serde(default)]
         devices: Vec<DeviceCert>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_list: Option<SignedDeviceList>,
         /// The server's message of the day, if it has one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         motd: Option<String>,
@@ -639,6 +702,8 @@ pub enum ServerMessage {
     /// The account's devices changed.
     Devices {
         devices: Vec<DeviceCert>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_list: Option<SignedDeviceList>,
     },
     /// The account secret sealed with a recovery key, if one was set up.
     Recovery {
@@ -746,12 +811,46 @@ pub enum ServerMessage {
         pending: Vec<PendingSignup>,
         accounts: Vec<AccountInfo>,
     },
-    /// Answer to `Signup`: the account `address` is made, and waits for an
-    /// admin to approve it. The connection closes after this.
+    /// Answer to `SignupFinish`: the account `address` is made, and waits
+    /// for an admin to approve it. The connection closes after this.
     SignupPending {
         address: String,
     },
-    /// Answer to `ChangePassword`: the new password is set, and every other
+    /// Answer to `LoginStart`: the server's OPAQUE message. An account
+    /// that does not exist gets one too, made up, so nobody learns which
+    /// accounts exist.
+    LoginChallenge {
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        response: Vec<u8>,
+    },
+    /// After `LoginFinish`: the password was right, and the account has a
+    /// second factor turned on. Send `LoginCode`. `totp` says whether it
+    /// has an authenticator app; without one (passkeys only), apps log in
+    /// through the browser instead, or with a backup code. `problem` says
+    /// why a code just sent was not taken.
+    SecondFactorNeeded {
+        totp: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
+    },
+    /// Answer to `SignupStart`: the server's OPAQUE registration message.
+    SignupChallenge {
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        response: Vec<u8>,
+    },
+    /// Answer to `ChangePasswordStart`: the server's OPAQUE messages for the
+    /// login with the current password and for setting the new one.
+    PasswordChallenge {
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        login: Vec<u8>,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        registration: Vec<u8>,
+    },
+    /// About the account's second factors: answers to `Security`.
+    Security {
+        event: SecurityEvent,
+    },
+    /// Answer to `ChangePasswordFinish`: the new password is set, and every other
     /// device and browser logged out. `device_token`, when this connection
     /// logged in with one, replaces it: keep it as the old one was.
     PasswordChanged {
@@ -797,19 +896,48 @@ fn redacted<T>(value: &Option<T>) -> Option<Redacted> {
 impl std::fmt::Debug for ClientMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ClientMessage::Login {
+            ClientMessage::LoginStart {
                 username,
-                password: _,
+                request,
                 protocol,
                 device,
                 key_device,
             } => f
-                .debug_struct("Login")
+                .debug_struct("LoginStart")
                 .field("username", username)
-                .field("password", &Redacted)
+                .field("request", &request.len())
                 .field("protocol", protocol)
                 .field("device", device)
                 .field("key_device", key_device)
+                .finish(),
+            ClientMessage::LoginFinish { finalization } => f
+                .debug_struct("LoginFinish")
+                .field("finalization", &finalization.len())
+                .finish(),
+            ClientMessage::LoginCode { code: _ } => f
+                .debug_struct("LoginCode")
+                .field("code", &Redacted)
+                .finish(),
+            ClientMessage::SignupFinish { record } => f
+                .debug_struct("SignupFinish")
+                .field("record", &record.len())
+                .finish(),
+            ClientMessage::ChangePasswordStart {
+                login,
+                registration,
+            } => f
+                .debug_struct("ChangePasswordStart")
+                .field("login", &login.len())
+                .field("registration", &registration.len())
+                .finish(),
+            ClientMessage::ChangePasswordFinish { login, record } => f
+                .debug_struct("ChangePasswordFinish")
+                .field("login", &login.len())
+                .field("record", &record.len())
+                .finish(),
+            ClientMessage::Security { request } => f
+                .debug_struct("Security")
+                .field("request", request)
                 .finish(),
             ClientMessage::TokenLogin {
                 token: _,
@@ -823,18 +951,18 @@ impl std::fmt::Debug for ClientMessage {
                 .field("device", device)
                 .field("key_device", key_device)
                 .finish(),
-            ClientMessage::Signup {
+            ClientMessage::SignupStart {
                 username,
-                password: _,
+                request,
                 protocol,
                 invite,
                 note,
                 device,
                 key_device,
             } => f
-                .debug_struct("Signup")
+                .debug_struct("SignupStart")
                 .field("username", username)
-                .field("password", &Redacted)
+                .field("request", &request.len())
                 .field("protocol", protocol)
                 .field("invite", &redacted(invite))
                 .field("note", note)
@@ -846,11 +974,6 @@ impl std::fmt::Debug for ClientMessage {
                 .field("device", device)
                 .finish(),
             ClientMessage::ListDevices => f.write_str("ListDevices"),
-            ClientMessage::ChangePassword { old: _, new: _ } => f
-                .debug_struct("ChangePassword")
-                .field("old", &Redacted)
-                .field("new", &Redacted)
-                .finish(),
             ClientMessage::Invite { request } => {
                 f.debug_struct("Invite").field("request", request).finish()
             }
@@ -874,6 +997,10 @@ impl std::fmt::Debug for ClientMessage {
             ClientMessage::SetDevice { cert } => {
                 f.debug_struct("SetDevice").field("cert", cert).finish()
             }
+            ClientMessage::SetDeviceList { list } => f
+                .debug_struct("SetDeviceList")
+                .field("list", &list.list.len())
+                .finish(),
             ClientMessage::VaultGet => f.write_str("VaultGet"),
             ClientMessage::RecoveryPut { data: _ } => f
                 .debug_struct("RecoveryPut")
@@ -921,6 +1048,7 @@ impl std::fmt::Debug for ServerMessage {
                 push_key,
                 identity,
                 devices,
+                device_list,
                 motd,
                 history,
                 keep,
@@ -935,6 +1063,7 @@ impl std::fmt::Debug for ServerMessage {
                 .field("push_key", push_key)
                 .field("identity", identity)
                 .field("devices", devices)
+                .field("device_list", &device_list.is_some())
                 .field("motd", motd)
                 .field("history", history)
                 .field("keep", keep)
@@ -943,9 +1072,14 @@ impl std::fmt::Debug for ServerMessage {
                 .debug_struct("IdentityChanged")
                 .field("identity", identity)
                 .finish(),
-            ServerMessage::Devices { devices } => {
-                f.debug_struct("Devices").field("devices", devices).finish()
-            }
+            ServerMessage::Devices {
+                devices,
+                device_list,
+            } => f
+                .debug_struct("Devices")
+                .field("devices", devices)
+                .field("device_list", &device_list.is_some())
+                .finish(),
             ServerMessage::Recovery { data } => f
                 .debug_struct("Recovery")
                 .field("data", &redacted(data))
@@ -1026,6 +1160,30 @@ impl std::fmt::Debug for ServerMessage {
                 .debug_struct("SignupPending")
                 .field("address", address)
                 .finish(),
+            ServerMessage::LoginChallenge { response } => f
+                .debug_struct("LoginChallenge")
+                .field("response", &response.len())
+                .finish(),
+            ServerMessage::SecondFactorNeeded { totp, problem } => f
+                .debug_struct("SecondFactorNeeded")
+                .field("totp", totp)
+                .field("problem", problem)
+                .finish(),
+            ServerMessage::SignupChallenge { response } => f
+                .debug_struct("SignupChallenge")
+                .field("response", &response.len())
+                .finish(),
+            ServerMessage::PasswordChallenge {
+                login,
+                registration,
+            } => f
+                .debug_struct("PasswordChallenge")
+                .field("login", &login.len())
+                .field("registration", &registration.len())
+                .finish(),
+            ServerMessage::Security { event } => {
+                f.debug_struct("Security").field("event", event).finish()
+            }
             ServerMessage::PasswordChanged { device_token } => f
                 .debug_struct("PasswordChanged")
                 .field("device_token", &redacted(device_token))
@@ -1060,34 +1218,29 @@ pub enum RoomRequest {
     Directory { name: String },
     /// Look up a channel in the directory.
     ChannelFind { name: String },
-    /// Put a new channel in the directory. `admin_key` is the public half
-    /// of the channel's admin key, which its creator keeps and may share
-    /// with other admins ([`keys::channel_admin_message`]).
+    /// Put a new channel in the directory. `roster` is its first roster
+    /// of admins ([`moderation::Roster`]), naming its creator and signed
+    /// with the creator's identity key, for the room the name gives.
     ChannelCreate {
         name: String,
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            with = "serde_with::As::<Option<crate::B64>>"
-        )]
-        admin_key: Option<Vec<u8>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roster: Option<moderation::SignedRoster>,
     },
-    /// Make `room` an invite-only channel with `admin_key`: a room not
-    /// made yet, whose key is random. The server keeps it as a channel
-    /// (its admin key, rules and bans) but never knows its name, and lists
-    /// it nowhere. Answered with `PrivateChannel`.
+    /// Make `room` an invite-only channel with first roster `roster`: a
+    /// room not made yet, whose key is random. The server keeps it as a
+    /// channel (its admins, rules and bans) but never knows its name, and
+    /// lists it nowhere. Answered with `PrivateChannel`.
     PrivateChannelCreate {
         room: String,
-        #[serde(with = "serde_with::As::<crate::B64>")]
-        admin_key: Vec<u8>,
+        roster: moderation::SignedRoster,
     },
     /// Keep a channel's welcome message, sealed with the room's keys of
     /// `epoch`, the room's current one. Members seal it again as the group
     /// changes, so the server keeps up to 3 copies for the newest epoch,
     /// one per account: a member's copy for a newer epoch replaces the
     /// older ones, and one for the same epoch replaces only that
-    /// account's. A copy with `admin`, signed with the channel's admin key
-    /// (action `welcome`), replaces them all. The server cannot read any
+    /// account's. A copy with `admin`, signed by a channel admin
+    /// ([`keys::channel_admin_message`], action `welcome`), replaces them all. The server cannot read any
     /// of them, so members check each against the hash the signed rules
     /// pin. Sent on to the room as [`RoomEvent::Welcome`].
     SetWelcome {
@@ -1106,15 +1259,16 @@ pub enum RoomRequest {
     /// key is new: to shut out someone banned who still holds the old key,
     /// or to make the channel invite-only (`name` none) or public (`name`
     /// its name, `new_room` the room that name gives). `auth_key` is the new
-    /// room's; `policy` the channel's rules for it, signed by the current
-    /// admin key; `signature` the admin key's over action `move NEW_ROOM`.
-    /// `version` is `policy`'s version and `move_signature` the admin
-    /// key's over [`keys::channel_move_message`] of `room`, `new_room` and
-    /// `version`: members check it before they act on the move. `data` is
-    /// a [`MoveNote`] sealed with `room`'s keys of `epoch`, its current
-    /// one, so only members of the group then can read it. The server
-    /// checks `version` and `move_signature`, moves the channel (its admin
-    /// key, rules and bans) to the new room, keeps the old one for
+    /// room's; `policy` the channel's rules for it, signed by an admin;
+    /// `signature` that admin's over action `move NEW_ROOM`
+    /// ([`keys::channel_admin_message`]). `version` is `policy`'s version
+    /// and `move_signature` the admin's identity key's signature over
+    /// [`keys::channel_move_message`] of `room`, `new_room` and `version`:
+    /// members check it against the admins they know before they act on
+    /// the move. `data` is a [`MoveNote`] sealed with `room`'s keys of
+    /// `epoch`, its current one, so only members of the group then can
+    /// read it. The server checks `version` and `move_signature`, moves
+    /// the channel (its rosters, rules and bans) to the new room, keeps the old one for
     /// [`MOVED_ROOM_DAYS`] only to say where it went, and sends
     /// [`RoomEvent::Moved`] to it. A refusal is an `Error` naming `room`
     /// and `move_channel`.
@@ -1193,8 +1347,9 @@ pub enum RoomRequest {
         data: Vec<u8>,
     },
     /// Ask for the floor in a room; `note` says who, sealed. In a channel,
-    /// `admin` signed with its admin key ([`keys::channel_admin_message`],
-    /// action `talk`) takes the floor from whoever has it.
+    /// `admin`, signed by one of its admins with their identity key
+    /// ([`keys::channel_admin_message`], action `talk`), takes the floor
+    /// from whoever has it.
     TalkStart {
         room: String,
         #[serde(with = "serde_with::As::<crate::B64>")]
@@ -1215,23 +1370,22 @@ pub enum RoomRequest {
         )]
         owner: Option<Vec<u8>>,
     },
-    /// A channel admin publishes the channel's rules, signed with its
-    /// admin key. The version must go up.
+    /// A channel admin publishes the channel's rules, signed with their
+    /// identity key under the channel's newest roster. The version must
+    /// go up.
     SetPolicy {
         room: String,
         policy: moderation::SignedPolicy,
     },
-    /// A channel admin hands the channel to a new admin key `key`, as when
-    /// an admin is removed. `signature` is the current admin key's over
-    /// [`moderation::handover_message`] for the channel's next handover
-    /// ([`moderation::ChannelState::next_handover`]); the server checks and
-    /// keeps it with [`moderation::ChannelState::hand_over`].
-    SetAdminKey {
+    /// A channel admin changes who the channel's admins are: `roster` is
+    /// the next one in the channel's chain, signed by a current admin
+    /// ([`moderation::ChannelState::extend`]), and `policy` the channel's
+    /// rules signed again under it, by an admin it names, with the next
+    /// version. The server checks both and keeps them together.
+    SetAdmins {
         room: String,
-        #[serde(with = "serde_with::As::<crate::B64>")]
-        key: Vec<u8>,
-        #[serde(with = "serde_with::As::<crate::B64>")]
-        signature: Vec<u8>,
+        roster: moderation::SignedRoster,
+        policy: moderation::SignedPolicy,
     },
     /// A channel admin puts connection `sub` out of the room (action
     /// `kick <sub>`).
@@ -1245,7 +1399,7 @@ pub enum RoomRequest {
     TalkEnd,
     /// Get the attention of the others in a room, live: `data` is a sealed
     /// nudge note. Not stored. In a channel only its admins may, with
-    /// `admin` signed with its admin key (action `nudge`), and at most one
+    /// `admin` signed by one of them (action `nudge`), and at most one
     /// a minute goes to it.
     Nudge {
         room: String,
@@ -1287,7 +1441,7 @@ pub enum RoomRequest {
     FetchTurn { room: String, seq: u64 },
     /// Delete a stored message or turn: its sender with `token`, whose
     /// SHA-256 is the `owner` it was sent with; a channel admin any, with
-    /// `admin` signed with its admin key (action `remove <seq>`).
+    /// `admin` signed by that admin (action `remove <seq>`).
     Remove {
         room: String,
         seq: u64,
@@ -1339,6 +1493,9 @@ pub enum RoomEvent {
         identity: Option<IdentityInfo>,
         #[serde(default)]
         devices: Vec<DeviceCert>,
+        /// The account's own signed list of its devices, if it has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_list: Option<SignedDeviceList>,
     },
     /// Answer to `ChannelFind` and `ChannelCreate`: `name` is the channel as
     /// stored, `None` if there is none (or, for create, it was taken).
@@ -1362,7 +1519,7 @@ pub enum RoomEvent {
         /// The longest turn here, in seconds.
         #[serde(default)]
         talk_limit: u32,
-        /// For a channel: its admin key and rules.
+        /// For a channel: its admins and rules.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel: Option<moderation::ChannelState>,
         /// How much of this room's history the server keeps: its own
@@ -1374,7 +1531,7 @@ pub enum RoomEvent {
         #[serde(default)]
         last: u64,
     },
-    /// A channel's admin key or rules changed.
+    /// A channel's admins or rules changed.
     ChannelChanged {
         room: String,
         state: moderation::ChannelState,
@@ -1501,7 +1658,7 @@ pub enum RoomEvent {
     /// A voice turn was stored: it is in the room's history now.
     TurnStored { room: String, turn: TurnInfo },
     /// The channel in `room` moved to `new_room`: `version` and
-    /// `signature` are the admins' signed word for it
+    /// `signature` are an admin's signed word for it
     /// ([`keys::channel_move_message`]), and `data` its [`MoveNote`],
     /// sealed with the room's keys of `epoch`. Sent to the room when it
     /// moves, and after `Opened` to anyone who opens it later.
@@ -1583,11 +1740,11 @@ pub fn from_b64(text: &str) -> Option<Vec<u8>> {
 
 /// An account's address as identities spell it: lower case.
 pub fn address_key(name: &str, domain: &str) -> String {
-    format!("{}@{}", name_key(name), domain.trim().to_ascii_lowercase())
+    format!("{}@{}", user_key(name), domain.trim().to_ascii_lowercase())
 }
 
 /// Whether two addresses are the same account: names compare as
-/// [`name_key`] does (any letter case, not just ASCII), domains ignoring
+/// [`user_key`] does (any letter case, not just ASCII), domains ignoring
 /// ASCII case.
 pub fn same_address(a: &str, b: &str) -> bool {
     let key = |address: &str| {
@@ -1963,33 +2120,6 @@ fn check_payload(payload: &[u8]) -> Result<(), ProtoError> {
     }
 }
 
-/// Checks a user or channel name and returns it trimmed.
-///
-/// Names are 1 to [`MAX_NAME_CHARS`] characters, with no control characters.
-/// Comparison elsewhere is case-insensitive (see [`name_key`]).
-pub fn validate_name(raw: &str) -> Result<String, String> {
-    let name = raw.trim();
-    if name.is_empty() {
-        return Err("name is empty".into());
-    }
-    if name.chars().count() > MAX_NAME_CHARS {
-        return Err(format!("name is longer than {MAX_NAME_CHARS} characters"));
-    }
-    if name.chars().any(char::is_control) {
-        return Err("name contains control characters".into());
-    }
-    if name.contains('@') {
-        // Reserved for addresses: name@domain.
-        return Err("name cannot contain @".into());
-    }
-    Ok(name.to_string())
-}
-
-/// Case-insensitive key used to compare names.
-pub fn name_key(name: &str) -> String {
-    name.trim().to_lowercase()
-}
-
 /// Splits an address like `kim@example.org` into the name and the domain.
 /// A bare name has no domain and means "on my own server".
 ///
@@ -2034,7 +2164,7 @@ pub fn validate_domain(raw: &str) -> Result<String, String> {
 
 /// Whether a name means the built-in [`ECHO`] contact.
 pub fn is_echo(name: &str) -> bool {
-    name_key(name) == name_key(ECHO)
+    user_key(name) == user_key(ECHO)
 }
 
 #[cfg(test)]
@@ -2234,8 +2364,11 @@ mod tests {
                 others: vec![2],
                 talk_limit: 60,
                 channel: Some(moderation::ChannelState {
-                    admin_key: Some(vec![1; 32]),
-                    handovers: Vec::new(),
+                    rosters: vec![moderation::SignedRoster {
+                        roster: vec![1; 8],
+                        by: vec![2; 32],
+                        signature: vec![3; 64],
+                    }],
                     policy: None,
                 }),
                 retention: Retention::NONE,
@@ -2281,23 +2414,21 @@ mod tests {
             r#"{"type":"admin","action":"set_signups","mode":"approval"}"#
         );
         assert_eq!(ClientMessage::from_json(&msg.to_json()).unwrap(), msg);
-        let login = ClientMessage::Login {
+        let login = ClientMessage::LoginStart {
             username: "kim".into(),
-            password: "pw".into(),
+            request: vec![1, 2, 3],
             protocol: 6,
             device: None,
             key_device: None,
         };
         assert!(!login.to_json().contains("device"));
+        assert!(login.to_json().contains(r#""request":"AQID""#));
+        assert_eq!(ClientMessage::from_json(&login.to_json()).unwrap(), login);
         // Logging a message gives no secret away.
         let secret = "hunter2-secret";
         let shown = [
-            ClientMessage::Login {
-                username: "kim".into(),
-                password: secret.into(),
-                protocol: 1,
-                device: None,
-                key_device: None,
+            ClientMessage::LoginCode {
+                code: secret.into(),
             },
             ClientMessage::TokenLogin {
                 token: secret.into(),
@@ -2331,6 +2462,7 @@ mod tests {
             push_key: None,
             identity: None,
             devices: Vec::new(),
+            device_list: None,
             motd: None,
             history: Retention::ANY,
             keep: Retention::ANY,
@@ -2419,18 +2551,19 @@ mod tests {
         );
         assert_eq!(ClientMessage::from_json(&invite.to_json()).unwrap(), invite);
         let shown = [
-            ClientMessage::Signup {
+            ClientMessage::SignupStart {
                 username: "kim".into(),
-                password: secret.into(),
+                request: vec![1],
                 protocol: 1,
                 invite: Some(secret.into()),
                 note: String::new(),
                 device: None,
                 key_device: None,
             },
-            ClientMessage::ChangePassword {
-                old: secret.into(),
-                new: secret.into(),
+            ClientMessage::Security {
+                request: SecurityRequest::TotpOff {
+                    code: secret.into(),
+                },
             },
         ]
         .map(|m| format!("{m:?}"));
@@ -2553,12 +2686,10 @@ mod tests {
 
     #[test]
     fn names() {
-        assert_eq!(validate_name("  Kim ").unwrap(), "Kim");
-        assert!(validate_name("   ").is_err());
-        assert!(validate_name(&"x".repeat(MAX_NAME_CHARS + 1)).is_err());
-        assert!(validate_name("a\nb").is_err());
-        assert!(validate_name("kim@example.org").is_err());
-        assert_eq!(name_key(" General "), "general");
+        assert_eq!(validate_username("  Kim ").unwrap(), "Kim");
+        assert!(validate_username("a\nb").is_err());
+        assert_eq!(channel_key(" General "), "general");
+        assert_eq!(address_key(" KIM ", "Example.ORG"), "kim@example.org");
         assert!(is_echo(" echo"));
         assert!(!is_echo("echoes"));
     }

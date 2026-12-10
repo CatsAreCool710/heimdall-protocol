@@ -92,12 +92,7 @@ impl RoomKey {
     }
 
     fn info_aad(&self, epoch: u64) -> Vec<u8> {
-        [
-            self.id().as_bytes(),
-            b"\0group info\0",
-            &epoch.to_be_bytes(),
-        ]
-        .concat()
+        heimdall_proto::keys::signed("group info", &[self.id().as_bytes(), &epoch.to_be_bytes()])
     }
 
     pub fn unwrap(&self, sealed: &[u8]) -> anyhow::Result<Vec<u8>> {
@@ -106,89 +101,6 @@ impl RoomKey {
             self.id().as_bytes(),
             sealed,
         )
-    }
-}
-
-/// A channel's admin key: whoever holds it is an admin. Its creator makes
-/// it and hands it to other admins sealed in their inbox.
-#[derive(Clone)]
-pub struct ChannelAdmin(SigningKey);
-
-impl ChannelAdmin {
-    pub fn generate() -> ChannelAdmin {
-        ChannelAdmin(SigningKey::from_bytes(&Zeroizing::new(random32())))
-    }
-
-    pub fn from_bytes(bytes: &[u8; 32]) -> ChannelAdmin {
-        ChannelAdmin(SigningKey::from_bytes(bytes))
-    }
-
-    pub fn to_bytes(&self) -> [u8; 32] {
-        self.0.to_bytes()
-    }
-
-    /// The public half, kept by the server.
-    pub fn public(&self) -> Vec<u8> {
-        self.0.verifying_key().to_bytes().to_vec()
-    }
-
-    /// Signs `action` on a connection whose challenge is `challenge`.
-    pub fn sign_action(&self, challenge: &[u8], room: &str, action: &str) -> Vec<u8> {
-        let message = heimdall_proto::keys::channel_admin_message(challenge, room, action);
-        self.0.sign(&message).to_bytes().to_vec()
-    }
-
-    /// Signs the deletion of a message or turn (`uid`, its own id) for
-    /// everyone, for members to check with the channel's admin key.
-    pub fn sign_removal(&self, room: &str, uid: &str) -> Vec<u8> {
-        let message = heimdall_proto::keys::item_removal_message(room, uid);
-        self.0.sign(&message).to_bytes().to_vec()
-    }
-
-    /// Signs moving the channel from room `from` to room `to`, with
-    /// `version` the version of its rules there, for members to check with
-    /// the channel's admin key.
-    pub fn sign_move(&self, from: &str, to: &str, version: u64) -> Vec<u8> {
-        let message = heimdall_proto::keys::channel_move_message(from, to, version);
-        self.0.sign(&message).to_bytes().to_vec()
-    }
-
-    /// Hands the channel to `next`, as its handover `at`
-    /// ([`heimdall_proto::moderation::ChannelState::next_handover`] of the
-    /// channel's current state).
-    pub fn hand_over(
-        &self,
-        room: &str,
-        at: &heimdall_proto::moderation::NextHandover,
-        next: &ChannelAdmin,
-    ) -> Vec<u8> {
-        let message =
-            heimdall_proto::moderation::handover_message(room, at.index, &at.prev, &next.public());
-        self.0.sign(&message).to_bytes().to_vec()
-    }
-
-    /// Signs a channel's rules.
-    pub fn sign_policy(
-        &self,
-        policy: &heimdall_proto::moderation::Policy,
-    ) -> heimdall_proto::moderation::SignedPolicy {
-        use heimdall_proto::moderation::SignedPolicy;
-        let bytes = serde_json::to_vec(policy).expect("rules always serialize");
-        let signature = self
-            .0
-            .sign(&SignedPolicy::signed_message(&bytes))
-            .to_bytes()
-            .to_vec();
-        SignedPolicy {
-            policy: bytes,
-            signature,
-        }
-    }
-}
-
-impl std::fmt::Debug for ChannelAdmin {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("ChannelAdmin(..)")
     }
 }
 
@@ -201,30 +113,6 @@ mod tests {
         let general = RoomKey::for_channel(" General ", "Example.org");
         assert_eq!(general, RoomKey::for_channel("general", "example.org"));
         assert_ne!(general, RoomKey::for_channel("general", "other.org"));
-        // Admin keys sign rules and hand over to the next key.
-        let a = ChannelAdmin::generate();
-        let b = ChannelAdmin::generate();
-        let rules = heimdall_proto::moderation::Policy {
-            room: general.id(),
-            version: 1,
-            ..Default::default()
-        };
-        assert_eq!(a.sign_policy(&rules).open(&a.public()), Some(rules.clone()));
-        assert_eq!(a.sign_policy(&rules).open(&b.public()), None);
-        let mut state = heimdall_proto::moderation::ChannelState {
-            admin_key: Some(a.public()),
-            handovers: Vec::new(),
-            policy: None,
-        };
-        let at = state.next_handover(&general.id()).unwrap();
-        assert!(state.hand_over(
-            &general.id(),
-            b.public(),
-            a.hand_over(&general.id(), &at, &b)
-        ));
-        assert!(state.follows_from(&general.id(), &a.public()));
-        assert!(state.follows_from(&general.id(), &b.public()));
-        assert!(!state.follows_from(&general.id(), &ChannelAdmin::generate().public()));
         // The server works the id out the same way.
         assert_eq!(
             general.id(),

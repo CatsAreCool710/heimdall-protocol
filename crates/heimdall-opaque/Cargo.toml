@@ -1,0 +1,17 @@
+[package]
+name = "heimdall-opaque"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Heimdall's password login: OPAQUE (RFC 9807) with one cipher suite for the server, the apps and the web pages"
+
+[dependencies]
+# OPAQUE itself. ristretto255 for the OPRF and the key exchange; argon2 as
+# the key stretching function, run by the client.
+opaque-ke = { version = "4.0.1", default-features = false, features = ["ristretto255", "argon2"] }
+# The version opaque-ke uses, to set the Argon2 parameters ourselves.
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc"] }
+sha2 = "0.10.9"
+rand_core = { version = "0.6.4", features = ["getrandom"] }
+thiserror = "2.0.21"

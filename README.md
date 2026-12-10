@@ -12,12 +12,16 @@ end-to-end encrypted, so the server cannot hear or read what is said.
 
 - `crates/heimdall-proto`: the wire protocol: messages on the account and
   rooms, keys and signatures, channel moderation.
+- `crates/heimdall-opaque`: password logins with OPAQUE (RFC 9807), both
+  sides: the apps and the web pages run the client, the server the rest.
 - `crates/heimdall-e2ee`: end-to-end encryption for clients: account
   secrets and device linking, MLS groups (RFC 9420), SFrame audio
-  (RFC 9605), invitations, recovery keys and channel admin keys. The
+  (RFC 9605), invitations, recovery keys and safety words. The
   server does not use it, only its tests do, to act as real clients.
 - `docs/encryption.md`: how the encryption works.
 - `docs/privacy.md`: what the server can and cannot see.
+- `docs/login.md`: logging in: passwords (OPAQUE), second factors,
+  passkeys, and letting an app or browser in from another device.
 
 ## Addresses and federation
 
@@ -28,9 +32,9 @@ can be `kim@example.net` while the server lives on
 `https://example.net/.well-known/heimdall`, which names the server's QUIC
 port and certificate and its WebSocket fallback, so users only type their
 address. Other servers will find each
-other the same way once federation lands. Channel rules are signed with the
-channel's admin key and name people by full address, so any server can
-check them.
+other the same way once federation lands. Channel rules are signed by the
+channel's admins with their own identity keys and name people by full
+address, so any server can check them.
 
 ## Changing the protocol
 

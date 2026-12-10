@@ -10,11 +10,13 @@ use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use crypto_box::{PublicKey as BoxPublic, SecretKey as BoxSecret};
 use ed25519_dalek::{Signer, SigningKey};
+use heimdall_proto::keys::{DeviceEntry, DeviceList, SignedDeviceList, signed};
+use heimdall_proto::moderation::{Policy, Roster, SignedPolicy, SignedRoster};
 use heimdall_proto::{DeviceCert, IdentityInfo, from_b64, to_b64};
 use hkdf::Hkdf;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use zeroize::Zeroizing;
 
@@ -150,6 +152,73 @@ impl AccountSecret {
         }
     }
 
+    /// Signs the account's list of its devices, as version `version`.
+    pub fn sign_device_list(
+        &self,
+        address: &str,
+        version: u64,
+        devices: Vec<DeviceEntry>,
+    ) -> SignedDeviceList {
+        let list = DeviceList {
+            address: address.to_string(),
+            version,
+            devices,
+        };
+        let list = serde_json::to_vec(&list).expect("a device list always serializes");
+        let signature = self
+            .identity()
+            .sign(&SignedDeviceList::signed_message(&list))
+            .to_bytes()
+            .to_vec();
+        SignedDeviceList { list, signature }
+    }
+
+    /// As a channel admin, signs `action` on a connection whose challenge
+    /// is `challenge` ([`heimdall_proto::keys::channel_admin_message`]).
+    pub fn sign_admin_action(&self, challenge: &[u8], room: &str, action: &str) -> Vec<u8> {
+        let message = heimdall_proto::keys::channel_admin_message(challenge, room, action);
+        self.identity().sign(&message).to_bytes().to_vec()
+    }
+
+    /// As a channel admin, signs moving the channel from room `from` to
+    /// room `to`, with `version` the version of its rules there, for
+    /// members to check against the admins they know.
+    pub fn sign_move(&self, from: &str, to: &str, version: u64) -> Vec<u8> {
+        let message = heimdall_proto::keys::channel_move_message(from, to, version);
+        self.identity().sign(&message).to_bytes().to_vec()
+    }
+
+    /// As a channel admin, signs the channel's rules.
+    pub fn sign_policy(&self, policy: &Policy) -> SignedPolicy {
+        let bytes = serde_json::to_vec(policy).expect("rules always serialize");
+        let signature = self
+            .identity()
+            .sign(&SignedPolicy::signed_message(&bytes))
+            .to_bytes()
+            .to_vec();
+        SignedPolicy {
+            policy: bytes,
+            by: self.identity_key(),
+            signature,
+        }
+    }
+
+    /// Signs a roster of a channel's admins: as its creator the first, as
+    /// one of its admins the next.
+    pub fn sign_roster(&self, roster: &Roster) -> SignedRoster {
+        let bytes = serde_json::to_vec(roster).expect("a roster always serializes");
+        let signature = self
+            .identity()
+            .sign(&SignedRoster::signed_message(&bytes))
+            .to_bytes()
+            .to_vec();
+        SignedRoster {
+            roster: bytes,
+            by: self.identity_key(),
+            signature,
+        }
+    }
+
     /// Seals this secret with a recovery key, for the server to keep for
     /// account `address`. Only the key opens it.
     pub fn seal_for_recovery(&self, address: &str, key: &str) -> anyhow::Result<Vec<u8>> {
@@ -184,7 +253,6 @@ impl AccountSecret {
         to: &str,
         their_keys: &IdentityInfo,
         room_key: &[u8; 32],
-        admin: Option<(&str, &[u8; 32])>,
         channel: Option<&str>,
     ) -> anyhow::Result<Vec<u8>> {
         if !their_keys.verify() {
@@ -196,14 +264,7 @@ impl AccountSecret {
             .unwrap_or(0);
         let signature = self
             .identity()
-            .sign(&Invite::signed_message(
-                from,
-                to,
-                time,
-                room_key,
-                admin.map(|(c, k)| (c, k.as_slice())),
-                channel,
-            ))
+            .sign(&Invite::signed_message(from, to, time, room_key, channel))
             .to_bytes()
             .to_vec();
         let invite = Invite {
@@ -213,10 +274,6 @@ impl AccountSecret {
             identity: self.identity_info(),
             room_key: to_b64(room_key),
             channel: channel.map(str::to_string),
-            admin: admin.map(|(channel, key)| AdminGrant {
-                channel: channel.to_string(),
-                key: to_b64(key),
-            }),
             signature: to_b64(&signature),
         };
         let key =
@@ -241,14 +298,6 @@ impl AccountSecret {
             bail!("an invitation for someone else");
         }
         let room_key = Zeroizing::new(invite.room_key().ok_or_else(|| anyhow!("bad room key"))?);
-        // An admin key that does not read is refused, not left out of what
-        // is checked.
-        let admin_key = match &invite.admin {
-            Some(_) => Some(Zeroizing::new(
-                invite.admin_key().ok_or_else(|| anyhow!("bad admin key"))?,
-            )),
-            None => None,
-        };
         let signature = from_b64(&invite.signature).unwrap_or_default();
         if !invite.identity.verify()
             || !heimdall_proto::keys::verify(
@@ -258,11 +307,6 @@ impl AccountSecret {
                     &invite.to,
                     invite.time,
                     &*room_key,
-                    invite
-                        .admin
-                        .as_ref()
-                        .zip(admin_key.as_ref())
-                        .map(|(g, k)| (g.channel.as_str(), k.as_slice())),
                     invite.channel.as_deref(),
                 ),
                 &signature,
@@ -275,7 +319,7 @@ impl AccountSecret {
 }
 
 /// An invitation to talk, left sealed in someone's inbox. Its `Debug`
-/// leaves out the room key and any admin key.
+/// leaves out the room key.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invite {
     /// The sender's address, `name@domain`.
@@ -288,13 +332,9 @@ pub struct Invite {
     pub identity: IdentityInfo,
     room_key: String,
     /// For an invite-only channel: its name. The room key is then the
-    /// channel's; otherwise it is a contact conversation's, or with
-    /// `admin` a public channel's.
+    /// channel's; otherwise it is a contact conversation's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
-    /// For a channel: its admin key, making the reader an admin of it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admin: Option<AdminGrant>,
     signature: String,
 }
 
@@ -304,35 +344,17 @@ impl Invite {
         to: &str,
         time: u64,
         room_key: &[u8],
-        admin: Option<(&str, &[u8])>,
         channel: Option<&str>,
     ) -> Vec<u8> {
-        let mut message = [
-            b"heimdall invite v3\0".as_slice(),
-            from.to_lowercase().as_bytes(),
-            b"\0",
-            to.to_lowercase().as_bytes(),
-            b"\0",
-            &time.to_be_bytes(),
-            room_key,
-        ]
-        .concat();
-        if let Some((channel, key)) = admin {
-            message.extend_from_slice(b"\0admin\0");
-            message.extend_from_slice(heimdall_proto::name_key(channel).as_bytes());
-            message.extend_from_slice(b"\0");
-            message.extend_from_slice(key);
-        }
+        // With a channel the list is one value longer, so an invitation to
+        // talk is never taken for one to a channel.
+        let (from, to) = (address_form(from), address_form(to));
+        let time = time.to_be_bytes();
+        let mut fields: Vec<&[u8]> = vec![from.as_bytes(), to.as_bytes(), &time, room_key];
         if let Some(channel) = channel {
-            message.extend_from_slice(b"\0channel\0");
-            message.extend_from_slice(channel.as_bytes());
+            fields.push(channel.as_bytes());
         }
-        message
-    }
-
-    /// The channel admin key this hands over, if it does.
-    pub fn admin_key(&self) -> Option<[u8; 32]> {
-        from_b64(&self.admin.as_ref()?.key)?.try_into().ok()
+        signed("invitation", &fields)
     }
 
     pub fn room_key(&self) -> Option<[u8; 32]> {
@@ -347,23 +369,6 @@ impl std::fmt::Debug for Invite {
             .field("to", &self.to)
             .field("time", &self.time)
             .field("identity", &self.identity)
-            .field("admin", &self.admin)
-            .field("channel", &self.channel)
-            .finish_non_exhaustive()
-    }
-}
-
-/// A channel's admin key, handed to a new admin in an invitation whose
-/// room key is the channel's. Its `Debug` leaves the key out.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdminGrant {
-    pub channel: String,
-    key: String,
-}
-
-impl std::fmt::Debug for AdminGrant {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AdminGrant")
             .field("channel", &self.channel)
             .finish_non_exhaustive()
     }
@@ -396,30 +401,65 @@ fn recovery_entropy(typed: &str) -> anyhow::Result<Zeroizing<Vec<u8>>> {
 }
 
 fn recovery_aad(address: &str) -> Vec<u8> {
-    [
-        b"heimdall recovery v1\0".as_slice(),
-        address.to_lowercase().as_bytes(),
-    ]
-    .concat()
+    signed("recovery", &[address_form(address).as_bytes()])
 }
 
-/// The twelve words two contacts compare to verify each other. The same on
-/// both sides; they change if either identity key does.
-pub fn safety_words(a: &str, a_key: &[u8], b: &str, b_key: &[u8]) -> Vec<&'static str> {
-    let mut sides = [(a.to_lowercase(), a_key), (b.to_lowercase(), b_key)];
-    sides.sort();
-    let mut hash = Sha256::new();
-    hash.update(b"heimdall safety number v1");
-    for (address, key) in &sides {
-        hash.update((address.len() as u32).to_be_bytes());
-        hash.update(address.as_bytes());
-        hash.update(key);
+/// Words in each person's half of the safety words: 128 bits written as
+/// a BIP39 phrase.
+pub const SAFETY_WORDS_EACH: usize = 12;
+
+/// An address as it is signed, hashed and compared: the name in its
+/// PRECIS comparison form, the domain in lower case.
+pub(crate) fn address_form(address: &str) -> String {
+    let (name, domain) = heimdall_proto::split_address(address);
+    heimdall_proto::address_key(name, domain.unwrap_or(""))
+}
+
+/// Times the hash is repeated for one person's safety words, as Signal
+/// does for its safety numbers: it makes searching for a key whose words
+/// look alike that much slower.
+const SAFETY_ROUNDS: usize = 5200;
+
+/// One person's half of the safety words two contacts compare.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SafetyWords {
+    /// Whose words these are, `name@domain` in lower case.
+    pub address: String,
+    /// [`SAFETY_WORDS_EACH`] words from the BIP39 English list: 128 bits
+    /// and BIP39's four check bits.
+    pub words: Vec<&'static str>,
+}
+
+/// One account's safety words: a fingerprint of its identity key and
+/// address, made the way Signal makes its safety numbers. The key and the
+/// address are hashed with SHA-512, again and again with the key, and the
+/// first 128 bits are written as twelve words by BIP39 (the `bip39`
+/// crate), as a recovery key's bits are.
+fn safety_half(address: &str, key: &[u8]) -> SafetyWords {
+    let address = address_form(address);
+    let mut hash = Sha512::digest(signed("safety words", &[key, address.as_bytes()]));
+    for _ in 1..SAFETY_ROUNDS {
+        hash = Sha512::new()
+            .chain_update(hash)
+            .chain_update(key)
+            .finalize();
     }
-    hash.finalize()
-        .iter()
-        .take(12)
-        .map(|b| crate::words::WORDS[*b as usize])
-        .collect()
+    let words = bip39::Mnemonic::from_entropy(&hash[..16])
+        .expect("16 bytes make a BIP39 phrase")
+        .words()
+        .collect();
+    SafetyWords { address, words }
+}
+
+/// The words two contacts compare to verify each other: each person's own
+/// half, twelve words made from their identity key and address alone, in
+/// the same order on both sides (by address). A person's half changes
+/// only if their own key does, so it can be read out, printed or posted
+/// once and compared by every contact.
+pub fn safety_words(a: &str, a_key: &[u8], b: &str, b_key: &[u8]) -> [SafetyWords; 2] {
+    let mut halves = [safety_half(a, a_key), safety_half(b, b_key)];
+    halves.sort_by(|x, y| x.address.cmp(&y.address));
+    halves
 }
 
 /// Digits in a linking code.
@@ -453,7 +493,7 @@ impl Link {
     pub fn start(address: &str, code: &str) -> Link {
         let (state, message) = Spake2::<Ed25519Group>::start_symmetric(
             &Password::new(clean_code(code).as_bytes()),
-            &Identity::new(format!("heimdall link v1 {}", address.to_lowercase()).as_bytes()),
+            &Identity::new(format!("heimdall link v1 {}", address_form(address)).as_bytes()),
         );
         Link { state, message }
     }
@@ -494,14 +534,7 @@ mod tests {
         let sam = AccountSecret::generate();
         let room = random32();
         let sealed = kim
-            .invite(
-                "kim@a.org",
-                "sam@a.org",
-                &sam.identity_info(),
-                &room,
-                None,
-                None,
-            )
+            .invite("kim@a.org", "sam@a.org", &sam.identity_info(), &room, None)
             .unwrap();
         let invite = sam.open_invite("sam@a.org", &sealed).unwrap();
         assert_eq!(invite.from, "kim@a.org");
@@ -511,22 +544,6 @@ mod tests {
         assert!(sam.open_invite("bo@a.org", &sealed).is_err());
         assert!(kim.open_invite("sam@a.org", &sealed).is_err());
 
-        // Handing over a channel's admin key.
-        let admin = random32();
-        let sealed = kim
-            .invite(
-                "kim@a.org",
-                "sam@a.org",
-                &sam.identity_info(),
-                &room,
-                Some(("Lobby", &admin)),
-                None,
-            )
-            .unwrap();
-        let invite = sam.open_invite("sam@a.org", &sealed).unwrap();
-        assert_eq!(invite.admin.as_ref().unwrap().channel, "Lobby");
-        assert_eq!(invite.admin_key(), Some(admin));
-
         // An invitation to an invite-only channel names it, signed: the
         // name cannot be changed on the way.
         let sealed = kim
@@ -535,7 +552,6 @@ mod tests {
                 "sam@a.org",
                 &sam.identity_info(),
                 &room,
-                None,
                 Some("Book club"),
             )
             .unwrap();
@@ -545,11 +561,11 @@ mod tests {
     }
 
     #[test]
-    fn an_invitation_with_an_unreadable_admin_key_is_refused() {
+    fn an_invitation_to_talk_is_not_one_to_a_channel() {
         let kim = AccountSecret::generate();
         let sam = AccountSecret::generate();
         let room = random32();
-        // Signed as if it carried no admin key, with one that does not read.
+        // Signed as an invitation to talk, then given a channel's name.
         let time = 1;
         let signature = kim
             .identity()
@@ -559,7 +575,6 @@ mod tests {
                 time,
                 &room,
                 None,
-                None,
             ))
             .to_bytes();
         let invite = Invite {
@@ -568,11 +583,7 @@ mod tests {
             time,
             identity: kim.identity_info(),
             room_key: to_b64(&room),
-            channel: None,
-            admin: Some(AdminGrant {
-                channel: "Lobby".into(),
-                key: "not a key".into(),
-            }),
+            channel: Some("Lobby".into()),
             signature: to_b64(&signature),
         };
         let sealed = BoxPublic::from_slice(&sam.identity_info().inbox_key)
@@ -582,14 +593,10 @@ mod tests {
                 &serde_json::to_vec(&invite).unwrap(),
             )
             .unwrap();
-        let err = sam.open_invite("sam@a.org", &sealed).unwrap_err();
-        assert!(err.to_string().contains("admin key"), "{err}");
+        assert!(sam.open_invite("sam@a.org", &sealed).is_err());
         // And its Debug gives no key away.
         let shown = format!("{invite:?}");
-        assert!(
-            !shown.contains(&to_b64(&room)) && !shown.contains("not a key"),
-            "{shown}"
-        );
+        assert!(!shown.contains(&to_b64(&room)), "{shown}");
     }
 
     #[test]
@@ -649,17 +656,86 @@ mod tests {
             &kim.identity_key(),
         );
         assert_eq!(one, two);
-        assert_eq!(one.len(), 12);
+        // In the same order on both sides, each half twelve words long.
+        assert_eq!(one[0].address, "kim@a.org");
+        assert_eq!(one[1].address, "sam@a.org");
+        assert!(one.iter().all(|h| h.words.len() == SAFETY_WORDS_EACH));
+        // A person's half is theirs alone: it stays when the other
+        // person's key changes, and changes with their own.
         let other = AccountSecret::generate();
-        assert_ne!(
-            one,
-            safety_words(
-                "kim@a.org",
-                &other.identity_key(),
-                "sam@a.org",
-                &sam.identity_key()
-            )
+        let changed = safety_words(
+            "kim@a.org",
+            &other.identity_key(),
+            "sam@a.org",
+            &sam.identity_key(),
         );
+        assert_ne!(changed[0], one[0]);
+        assert_eq!(changed[1], one[1]);
+        // The same key under another address gives other words.
+        let moved = safety_words(
+            "kim@b.org",
+            &kim.identity_key(),
+            "sam@a.org",
+            &sam.identity_key(),
+        );
+        assert_ne!(moved[0].words, one[0].words);
+    }
+
+    #[test]
+    fn admins_sign_with_their_identity_key() {
+        use heimdall_proto::moderation::{Admin, ChannelState, NextRoster};
+        let (kim, bo) = (AccountSecret::generate(), AccountSecret::generate());
+        let admin = |name: &str, s: &AccountSecret| Admin {
+            address: format!("{name}@a.org"),
+            key: s.identity_key(),
+        };
+        let first = NextRoster::first("r").roster(vec![admin("kim", &kim)]);
+        let mut state = ChannelState::start("r", kim.sign_roster(&first)).unwrap();
+        // Someone else cannot start the channel in Kim's name.
+        assert!(ChannelState::start("r", bo.sign_roster(&first)).is_none());
+        let rules = Policy {
+            room: "r".into(),
+            version: 1,
+            roster: 1,
+            ..Default::default()
+        };
+        state.policy = Some(kim.sign_policy(&rules));
+        assert_eq!(state.rules_for("r", None), Some(rules.clone()));
+        state.policy = Some(bo.sign_policy(&rules));
+        assert_eq!(state.rules_for("r", None), None);
+        // Kim makes Bo an admin, and Bo's rules count.
+        let next = state.admins(None).unwrap().next().unwrap();
+        let both = next.roster(vec![admin("kim", &kim), admin("bo", &bo)]);
+        assert!(state.extend(kim.sign_roster(&both)));
+        let rules = Policy {
+            version: 2,
+            roster: 2,
+            ..rules
+        };
+        state.policy = Some(bo.sign_policy(&rules));
+        assert_eq!(state.rules_for("r", None), Some(rules));
+        // What an admin signs on a connection checks out with their key.
+        let action = kim.sign_admin_action(&[4; 32], "r", "talk");
+        assert!(heimdall_proto::keys::verify(
+            &kim.identity_key(),
+            &heimdall_proto::keys::channel_admin_message(&[4; 32], "r", "talk"),
+            &action
+        ));
+        // A signed device list opens with the account's key only.
+        let list = kim.sign_device_list(
+            "kim@a.org",
+            1,
+            vec![DeviceEntry {
+                device: "device01".into(),
+                key: vec![3; 32],
+            }],
+        );
+        assert!(
+            list.open(&kim.identity_key())
+                .unwrap()
+                .has("device01", &[3; 32])
+        );
+        assert!(list.open(&bo.identity_key()).is_none());
     }
 
     #[test]
