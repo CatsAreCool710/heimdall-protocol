@@ -138,6 +138,13 @@ impl ChannelAdmin {
         self.0.sign(&message).to_bytes().to_vec()
     }
 
+    /// Signs the deletion of a message or turn (`uid`, its own id) for
+    /// everyone, for members to check with the channel's admin key.
+    pub fn sign_removal(&self, room: &str, uid: &str) -> Vec<u8> {
+        let message = heimdall_proto::keys::item_removal_message(room, uid);
+        self.0.sign(&message).to_bytes().to_vec()
+    }
+
     /// Hands the channel to `next`, as its handover `at`
     /// ([`heimdall_proto::moderation::ChannelState::next_handover`] of the
     /// channel's current state).
