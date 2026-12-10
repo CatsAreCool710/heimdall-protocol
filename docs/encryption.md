@@ -201,9 +201,21 @@ members who were away (see the privacy page for how long). To open them
 later, each device keeps every epoch's text and audio keys, with who was
 in the group then, in its key store after the group has moved on: text
 keys as long as the server keeps text, audio keys as long as it keeps
-voice, at most what the server said at login. Past that they are deleted
-(and overwritten, as other old secrets are), so forward secrecy returns
-once the history is gone. Stored frames are opened without the replay
+voice: what the server said at login, and never more than 90 days of text
+or 7 days of voice, whatever it says (a server that says nothing gets
+none kept). The windows are saved, so keys that ran out while the app was
+closed go when it opens; leaving a conversation ends its last epoch too.
+Past that they are deleted (and overwritten, as other old secrets are),
+so forward secrecy returns once the history is gone.
+
+Old keys open only stored items. A live message opens only with the
+epochs live audio uses, and a stored message or turn must be signed
+before its epoch ended (as this device saw it, give or take five
+minutes) and recently enough that the server could still keep it. So
+someone who kept an epoch's keys after being removed cannot pass new
+messages off as sent back then, and the server cannot send an old one
+again as news: a copy that comes again is shown once, and an item deleted
+here is remembered (by its id) so it is not kept again. Stored frames are opened without the replay
 check, since playing a turn twice is the point, but a stored turn's audio
 still opens only with the turn id from its signed note, and only frames
 sealed by the member that note names are played. The server notes the
@@ -213,8 +225,12 @@ actually sealed in, if the talker was an epoch behind.
 The server does not store who sent a stored message or turn. The sending
 device gives it the SHA-256 of a deletion token instead: an HMAC of the
 room and the message's or turn's id, under a key only that device holds.
-Handing over the token deletes the item for everyone; a channel's admins
-can delete any item with a signature from the channel's admin key.
+Handing over the token deletes the server's copy; a channel's admins can
+delete any with a signature from the channel's admin key. Devices delete
+their own copies only on a signed note in the conversation: from the
+item's sender, or carrying a channel admin's signature over the room and
+the item's id, which members check with the admin key in the channel's
+rules. The server saying an item is gone deletes nothing a device kept.
 
 Each device also keeps its own history of what it heard, sent or caught
 up on, in an SQLite file next to its key store. Who sent each item and
