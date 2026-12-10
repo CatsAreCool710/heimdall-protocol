@@ -1,4 +1,4 @@
-# Proposal: text messages, missed voice and nudges
+# Proposal: text messages, missed voice, nudges and announcements
 
 Status: proposal, not built. Heimdall is unreleased, so this stays
 protocol version 1.
@@ -13,7 +13,11 @@ protocol version 1.
   the last 50 per conversation, by default), so a device that was offline
   can play what it missed. The server keeps them sealed and cannot listen.
 - **Nudges**: a short "Kim nudged you" alert to get a contact's attention
-  before talking, with its own sound. Live only, never stored.
+  before talking, with its own sound. Live only, never stored. Channel
+  admins can nudge their whole channel.
+- **Announcements**: a message from the server's admins to every user, a
+  message of the day shown at login, and a welcome message channel
+  admins pin to their channel.
 
 In short: text is cheap and kept for weeks, voice is large and kept for a
 day. How much is kept is configurable at every level, down to nothing at
@@ -40,16 +44,20 @@ On receiving one, the app:
 
 Limits:
 
-- **Contacts only.** A nudge to a whole channel is too easily abused. In a
-  channel, an admin could nudge everyone, but I'd leave that out at first.
+- **Contacts, and channels for their admins.** Anyone can nudge a contact.
+  In a channel only its admins can nudge, and the nudge goes to everyone
+  in it ("Sam nudged General"). It is signed with the channel admin key,
+  as kick and ban are, so the server can check it without reading
+  anything, and at most one goes to a channel a minute.
 - **Status:** with your status set to Busy, a nudge is said but makes no
   sound.
 - **Rate:** the receiving app ignores a second nudge from the same person
   within 15 seconds, and the server refuses more than one per 5 seconds per
   connection. A contact can also be muted (see Mute below).
 
-Keys: Ctrl+G nudges the selected contact (G for get attention). The
-terminal client gets a `nudge [NAME]` command.
+Keys: Ctrl+G nudges the selected contact, or the selected channel for
+its admins (G for get attention). The terminal client gets a `nudge
+[NAME]` command.
 
 ## Text messages
 
@@ -103,7 +111,7 @@ choices:
    loses messages after membership changes, which in a busy channel
    happen often.
 
-I recommend option 1, documented in `encryption.md` as a limit.
+Option 1 is decided, documented in `encryption.md` as a limit.
 
 A device that joins a conversation reads only messages sent after it
 joined. That's the MLS rule, and it keeps new members out of old history.
@@ -141,14 +149,16 @@ size cap.
   (see "History on the device" below), such as "Kim, 14:02: on my way".
 - **Ctrl+M** writes a message to the selected conversation: one text field,
   where Enter sends and Escape cancels.
-- **Incoming messages** play the `message` sound. They are spoken ("Kim in
-  General: on my way") when the conversation is selected, and otherwise
-  only announced as "New message from Kim in General". Ctrl+Shift+R reads
-  the newest unread message.
+- **Incoming messages** play the `message` sound and are read aloud with
+  who sent them and where: "Kim in General: on my way". Every message is
+  read by default; **Solo** is how to narrow it: while it is on, only the
+  solo conversation's messages are read, and the others are counted as
+  unread. Ctrl+Shift+R reads the newest unread message.
 - **Unread counts** appear in the conversations list ("General, 2 online,
   3 unread").
-- **Options** gets "Read incoming messages aloud" with three choices:
-  always, only for the selected conversation, or never.
+- **Read aloud** can be turned off for one conversation (its context menu)
+  or for all (Options), as other push-to-talk apps allow. Muting a
+  conversation (see Mute) also stops it being read.
 - **Text and talk:** sending a message never interrupts a talk turn, and an
   incoming message's sound is mixed over voice like the other sounds.
 
@@ -158,7 +168,8 @@ TEXT`, and `history [NAME]`, and prints incoming messages as lines.
 ### New sounds
 
 These are added to the sound packs: `message` (received), `message_sent`,
-`nudge` and `missed` (missed voice waiting, on reconnect).
+`nudge`, `missed` (missed voice waiting, on reconnect) and
+`announcement`.
 
 ## Missed voice
 
@@ -364,6 +375,51 @@ The apps show the setting that applies ("General keeps text 7 days, voice
 none"), so nobody has to work out the levels. Server and conversation
 settings are announced when they change.
 
+## Announcements
+
+### From the server's admins, to everyone
+
+A server admin can send a message to every user: maintenance tonight, a
+new policy, a lost-and-found. It comes from the server, not from a
+person in a conversation, so it is not end-to-end encrypted: the server
+is its sender and of course knows it. The apps say so ("Announcement from
+example.org: ...").
+
+- **Sending:** from the command line (`heimdall-server announce "TEXT"`),
+  from the server's web admin page, or from the desktop app by an admin
+  (Admin > Announce).
+- **Wire:** `ServerMessage::Announcement { id, at, text }`, sent live to
+  every connection, and kept for users who are offline until they next
+  log in or the announcement expires (7 days by default, `[announcements]
+  keep_days`). At most 2,000 characters.
+- **In the apps:** the `announcement` sound, then the text read aloud,
+  even with Solo on: they are rare and meant for everyone. They appear in
+  a Server item at the top of the conversations list, with their own
+  history.
+
+### The message of the day
+
+The server's operator sets a message of the day: rules, contact details,
+what the server is for. It is in the config (`[server] motd`, or
+`motd_file` for a longer one) or set from the web admin page, and sent in
+`Welcome` at login.
+
+The apps read it at login only when it has changed since the last time,
+so it does not repeat every day; Help > Message of the day reads it
+again. The terminal client prints it at login when changed, and `motd`
+shows it.
+
+### A channel's welcome message
+
+Channel admins can pin a welcome message to their channel: what it is
+for, its rules. Unlike the two above it is end-to-end encrypted, as any
+channel message is, and signed with the channel admin key so members
+know an admin wrote it. It is kept whatever the channel's retention, until
+an admin changes or removes it.
+
+Members hear it when they join the channel, and when it changes; the
+channel's context menu has "Welcome message" to read it again.
+
 ## Mute
 
 Both features need a way to quiet someone: a per-conversation **Mute** for
@@ -404,6 +460,8 @@ On the server:
   migrations.
 - **governor** (in use): limits on messages, nudges and history requests.
 - **bytes** (in use): recordings, shared with what is relayed.
+- **maud and axum** (in use): the announcement and message-of-the-day
+  forms on the web admin page.
 
 For federation:
 
@@ -423,8 +481,9 @@ padding of text to 256-byte steps, and the sweeps (a timer and a delete).
 
 ## Order of work
 
-1. **Nudges.** Small: a note kind, a sound, a key, and the server rate
-   limit.
+1. **Nudges and announcements.** Small: the nudge note and its limits,
+   channel nudges for admins, server announcements, the message of the
+   day, and their sounds.
 2. **Device history and live text messages.** The history list, the
    device's own history of voice and text (with its limits), and the text
    note kind, sending and receiving. Useful on its own: turns heard live
@@ -435,18 +494,10 @@ padding of text to 256-byte steps, and the sweeps (a timer and a delete).
 4. **Missed voice.** Recording, `Missed` and `FetchTurn`, keys kept by
    time, the history path, and missed turns in the history list. Much of
    it is shared with phase 3.
-5. **Moderation and mute.** Removing messages and turns, and muting
-   conversations.
+5. **Moderation, mute and welcome messages.** Removing messages and turns,
+   muting conversations, and channels' pinned welcome messages.
 
-## Questions to decide
-
-1. Where text is stored: keep per-epoch text keys so offline devices can
-   read everything (option 1), or accept undecryptable gaps (option 2)?
-2. Nudges in channels: never, admins only, or anyone, rate limited?
-3. Should incoming messages be read aloud by default only for the selected
-   conversation (recommended), or always?
-
-Decided:
+## Decisions
 
 - Text and voice: text kept on the server for 30 days and voice for 24
   hours (at most 50 turns per conversation) by default. Every level
@@ -454,5 +505,14 @@ Decided:
   on IRC.
 - Each person's own server stores for its users; message keys are not
   backed up to the server.
+- Devices keep a text key per epoch for the storage window (option 1),
+  so stored text stays readable after time offline.
 - Missed voice is played by hand, from the history list.
 - Each device keeps its own history of voice and text.
+- Every incoming message is read aloud by default; Solo narrows it, and
+  it can be turned off per conversation or for all.
+- Nudges: contacts, and whole channels by their admins.
+- Announcements from server admins to everyone, a message of the day,
+  and channel welcome messages.
+
+No questions are open.
