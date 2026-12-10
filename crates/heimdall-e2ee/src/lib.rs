@@ -355,11 +355,6 @@ pub struct Member {
 }
 
 impl Member {
-    /// `name@domain#device`.
-    pub fn identity(&self) -> String {
-        format!("{}#{}", self.address, self.device)
-    }
-
     /// Checks a note this member's device signed for `room` with
     /// [`Device::sign`].
     pub fn verify(&self, room: &str, message: &[u8], signature: &[u8]) -> bool {
@@ -886,15 +881,16 @@ impl Device {
             ..
         } = self;
         let g = Self::load(groups, conn, crypto, room).ok_or_else(|| anyhow!("not in the room"))?;
+        // A commit takes the group one epoch on; a join is already there.
+        let ours = g.mls.epoch().as_u64() + (g.pending == Some(Pending::Commit)) as u64;
+        if ours != epoch {
+            bail!("the server has the room at epoch {epoch}, and this device at {ours}");
+        }
         if g.pending.take() == Some(Pending::Commit) {
             let provider = Provider::new(conn, crypto);
             g.mls.merge_pending_commit(&provider)?;
         }
         g.refresh_keys(crypto);
-        let now = g.mls.epoch().as_u64();
-        if now != epoch {
-            bail!("the server has the room at epoch {epoch}, and this device at {now}");
-        }
         Ok(())
     }
 
@@ -1031,7 +1027,12 @@ impl Device {
                 let key = DecryptionKey::derive_from_mls(SFRAME, &BaseKey(base), mls_id)?;
                 let media = frame.decrypt(&key)?;
                 if g.receive.len() >= MAX_RECEIVE_KEYS {
-                    g.receive.clear();
+                    // Drop the oldest epoch's first key. Frames for it
+                    // after this are refused, not replayed: the key comes
+                    // back only with a newer counter than any seen.
+                    if let Some(oldest) = g.receive.keys().min().copied() {
+                        g.receive.remove(&oldest);
+                    }
                 }
                 g.receive.insert((epoch, key_id), (key, counter));
                 media

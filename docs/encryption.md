@@ -30,7 +30,9 @@ rest: accounts, devices, rooms and what the server can see.
 There is one group per conversation, in the conversation's room (see
 `privacy.md`): a channel, or two contacts who added each other. The room
 key, which only members have, also seals every MLS message and GroupInfo the
-server keeps or passes on, so the server cannot see who is in a group.
+server keeps or passes on, so the server cannot read the group's
+contents or its member list (it does know which accounts have the room
+open; see `privacy.md`).
 
 Every app install is a member in its own right, so someone on a computer
 and a phone is two members. A member's credential names its address and

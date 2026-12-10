@@ -1,4 +1,4 @@
-//! Heimdall wire protocol, version 7.
+//! Heimdall wire protocol, version 1.
 //!
 //! Each device keeps one WebSocket connection to its server. It logs in
 //! ([`ClientMessage::Login`]) and then carries everything: the account's
@@ -50,7 +50,7 @@ pub use keys::{
 use serde::{Deserialize, Serialize};
 
 /// Bumped whenever the wire format changes incompatibly.
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Default TCP port for the server.
 pub const DEFAULT_PORT: u16 = 7373;
@@ -153,7 +153,7 @@ pub const MAX_STATUS_MESSAGE: usize = 100;
 
 /// What a push notification says. Sent encrypted to the device (RFC 8291),
 /// so the push service in between only sees that something arrived. It
-/// names no one: the server does not know who.
+/// names no one, so the notification itself gives nobody away.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PushEvent {
@@ -716,6 +716,17 @@ pub fn address_key(name: &str, domain: &str) -> String {
     format!("{}@{}", name_key(name), domain.trim().to_ascii_lowercase())
 }
 
+/// Whether two addresses are the same account: names compare as
+/// [`name_key`] does (any letter case, not just ASCII), domains ignoring
+/// ASCII case.
+pub fn same_address(a: &str, b: &str) -> bool {
+    let key = |address: &str| {
+        let (name, domain) = split_address(address);
+        address_key(name, domain.unwrap_or(""))
+    };
+    key(a) == key(b)
+}
+
 /// Whether a device id is acceptable: 8 to 64 letters, digits, `-` or `_`.
 pub fn valid_key_device(id: &str) -> bool {
     (8..=64).contains(&id.len())
@@ -809,26 +820,6 @@ impl ClientMessage {
 
     pub fn from_json(text: &str) -> Result<Self, ProtoError> {
         Ok(serde_json::from_str(text)?)
-    }
-}
-
-impl RoomRequest {
-    pub fn to_json(&self) -> String {
-        serde_json::to_string(self).expect("messages always serialize")
-    }
-
-    pub fn from_json(text: &str) -> Result<Self, ProtoError> {
-        serde_json::from_str(text).map_err(|e| ProtoError::Json(e.to_string()))
-    }
-}
-
-impl RoomEvent {
-    pub fn to_json(&self) -> String {
-        serde_json::to_string(self).expect("messages always serialize")
-    }
-
-    pub fn from_json(text: &str) -> Result<Self, ProtoError> {
-        serde_json::from_str(text).map_err(|e| ProtoError::Json(e.to_string()))
     }
 }
 
@@ -1092,25 +1083,29 @@ mod tests {
                 }),
             },
         ];
+        let wrap = |event| ServerMessage::Room { event };
         for e in events {
-            assert_eq!(RoomEvent::from_json(&e.to_json()).unwrap(), e);
+            let msg = wrap(e);
+            assert_eq!(ServerMessage::from_json(&msg.to_json()).unwrap(), msg);
         }
-        let bare = RoomEvent::State {
+        let bare = wrap(RoomEvent::State {
             room: "r".into(),
             epoch: Some(1),
             commits: vec![],
             group_info: None,
-        };
+        });
         assert!(!bare.to_json().contains("group_info"));
         assert!(
-            !RoomEvent::TalkEnded {
+            !wrap(RoomEvent::TalkEnded {
                 room: "r".into(),
                 stream: 1,
                 reason: None
-            }
+            })
             .to_json()
             .contains("reason")
         );
+        assert!(same_address("Äsa@Example.org", "äsa@example.org"));
+        assert!(!same_address("asa@example.org", "asa@example.net"));
         assert!(valid_room(&to_b64(&[7; 32])));
         assert!(!valid_room("short"));
         assert!(valid_key_device("0123456789abcdef"));

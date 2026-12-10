@@ -213,7 +213,7 @@ impl AccountSecret {
             .unseal(sealed)
             .map_err(|_| anyhow!("not sealed to this account"))?;
         let invite: Invite = serde_json::from_slice(&plain)?;
-        if !invite.to.eq_ignore_ascii_case(me) {
+        if !heimdall_proto::same_address(&invite.to, me) {
             bail!("an invitation for someone else");
         }
         let room_key = invite.room_key().ok_or_else(|| anyhow!("bad room key"))?;

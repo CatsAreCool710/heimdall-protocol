@@ -28,14 +28,11 @@ pub enum Domains {
 impl Domains {
     /// Whether an account at `address` may be in the channel.
     pub fn allows(&self, address: &str) -> bool {
-        let domain = address
-            .rsplit_once('@')
-            .map(|(_, d)| d.to_lowercase())
-            .unwrap_or_default();
+        let domain = crate::split_address(address).1.unwrap_or("");
         match self {
             Domains::Open => true,
-            Domains::Allow(list) => list.iter().any(|d| d.eq_ignore_ascii_case(&domain)),
-            Domains::Block(list) => !list.iter().any(|d| d.eq_ignore_ascii_case(&domain)),
+            Domains::Allow(list) => list.iter().any(|d| d.eq_ignore_ascii_case(domain)),
+            Domains::Block(list) => !list.iter().any(|d| d.eq_ignore_ascii_case(domain)),
         }
     }
 }
@@ -64,11 +61,11 @@ pub struct Policy {
 impl Policy {
     /// Whether `address` may be in the channel.
     pub fn allows(&self, address: &str) -> bool {
-        !self.banned.iter().any(|b| b.eq_ignore_ascii_case(address)) && self.domains.allows(address)
+        !self.banned.iter().any(|b| crate::same_address(b, address)) && self.domains.allows(address)
     }
 
     pub fn is_admin(&self, address: &str) -> bool {
-        self.admins.iter().any(|a| a.eq_ignore_ascii_case(address))
+        self.admins.iter().any(|a| crate::same_address(a, address))
     }
 }
 
@@ -132,7 +129,13 @@ pub struct Handover {
 
 /// What an admin key signs to hand the channel in `room` to `to`.
 pub fn handover_message(room: &str, to: &[u8]) -> Vec<u8> {
-    crate::keys::channel_admin_message(b"", room, &format!("admin key {}", crate::to_b64(to)))
+    [
+        b"heimdall channel handover v1\0".as_slice(),
+        room.as_bytes(),
+        b"\0",
+        to,
+    ]
+    .concat()
 }
 
 impl ChannelState {
@@ -212,7 +215,10 @@ mod tests {
             ..Policy::default()
         };
         assert!(!p.allows("eve@a.org"));
+        assert!(!p.allows("EVE@A.ORG"));
         assert!(p.allows("kim@b.org"));
+        p.banned.push("Åsa@a.org".into());
+        assert!(!p.allows("åsa@a.org"));
         p.domains = Domains::Allow(vec!["a.org".into()]);
         assert!(p.allows("kim@A.org"));
         assert!(!p.allows("kim@b.org"));

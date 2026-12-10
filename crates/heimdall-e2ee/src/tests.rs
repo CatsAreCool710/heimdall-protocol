@@ -106,7 +106,7 @@ fn hears(from: &mut Device, to: &mut Device) {
     let (plain, sender) = to.decrypt(&room(), &frame).unwrap();
     assert_eq!(plain, b"opus frame");
     assert_eq!(
-        sender.map(|s| s.identity()),
+        sender.map(|s| format!("{}#{}", s.address, s.device)),
         Some(from.identity()),
         "the sender is known"
     );

@@ -145,9 +145,10 @@ pub fn channel_room_id(name: &str, domain: &str) -> String {
     room_id(&room_auth_key(&channel_room_key(name, domain)))
 }
 
-/// What a channel admin signs with the channel's admin key: the room
-/// connection's challenge, so it cannot be replayed on another connection,
-/// the room, and the action (`talk`, or `limit <seconds>`).
+/// What a channel admin signs with the channel's admin key: the
+/// connection's challenge (sent with `Ready` after login), so it cannot be
+/// replayed on another connection, the room, and the action (`talk` to
+/// take the floor, or `kick <sub>`).
 pub fn channel_admin_message(challenge: &[u8], room: &str, action: &str) -> Vec<u8> {
     [
         b"heimdall channel admin v1\0".as_slice(),

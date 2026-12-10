@@ -10,7 +10,6 @@ description = "End-to-end encryption for Heimdall: MLS groups and SFrame audio"
 openmls = "0.9.2"
 openmls_rust_crypto = "0.6.0"
 openmls_basic_credential = "0.6.0"
-openmls_traits = "0.6.0"
 openmls_sqlx_storage = "0.3.0"
 sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread"] }
