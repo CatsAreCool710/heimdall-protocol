@@ -284,25 +284,22 @@ pub const MAX_MOVE_NOTE: usize = 2048;
 /// members who were away can still learn where it went.
 pub const MOVED_ROOM_DAYS: u64 = 90;
 
-/// Where a channel moved, sealed with the old room's keys for the members
-/// of the epoch it was sealed in ([`RoomRequest::MoveChannel`]): the new
-/// room's key, signed by the channel's admin key
-/// ([`keys::channel_move_message`]), so neither the server nor a member who
-/// is not an admin can send the channel elsewhere.
+/// The new room's key when a channel moves, sealed with the old room's
+/// keys for the members of the epoch it was sealed in
+/// ([`RoomRequest::MoveChannel`]). The move itself is signed by the
+/// channel's admin key outside the note ([`keys::channel_move_message`]),
+/// so a member who cannot open the note can still tell that the admins
+/// moved the channel; a member who can checks that the key is the new
+/// room's.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MoveNote {
     #[serde(with = "serde_with::As::<B64>")]
     pub key: Vec<u8>,
-    pub room: String,
-    #[serde(with = "serde_with::As::<B64>")]
-    pub signature: Vec<u8>,
 }
 
 impl std::fmt::Debug for MoveNote {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MoveNote")
-            .field("room", &self.room)
-            .finish_non_exhaustive()
+        f.debug_struct("MoveNote").finish_non_exhaustive()
     }
 }
 
@@ -330,18 +327,27 @@ impl std::fmt::Debug for ChannelLink {
     }
 }
 
+/// What is percent-encoded in a channel link's path segments: everything
+/// but letters, digits and `-._~`, so a name reads back exactly as it was.
+const LINK_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
 impl std::fmt::Display for ChannelLink {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut url = url::Url::parse("heimdall://channel/").map_err(|_| std::fmt::Error)?;
-        url.path_segments_mut()
-            .map_err(|_| std::fmt::Error)?
-            .pop_if_empty()
-            .push(&self.domain)
-            .push(&self.name);
+        let segment = |s: &str| percent_encoding::utf8_percent_encode(s, LINK_SEGMENT).to_string();
+        write!(
+            f,
+            "heimdall://channel/{}/{}",
+            segment(&self.domain),
+            segment(&self.name)
+        )?;
         if let Some(key) = &self.key {
-            url.set_fragment(Some(&to_b64(key)));
+            write!(f, "#{}", to_b64(key))?;
         }
-        f.write_str(url.as_str())
+        Ok(())
     }
 }
 
@@ -354,16 +360,16 @@ impl std::str::FromStr for ChannelLink {
         if url.scheme() != "heimdall" || url.host_str() != Some("channel") {
             return Err(bad());
         }
-        let parts: Vec<String> = url
+        let parts = url
             .path_segments()
             .ok_or_else(bad)?
             .map(|p| {
-                url::form_urlencoded::parse(format!("x={p}").as_bytes())
-                    .next()
-                    .map(|(_, v)| v.into_owned())
-                    .unwrap_or_default()
+                percent_encoding::percent_decode_str(p)
+                    .decode_utf8()
+                    .map(|s| s.into_owned())
+                    .map_err(|_| bad())
             })
-            .collect();
+            .collect::<Result<Vec<String>, String>>()?;
         let [domain, name] = parts.as_slice() else {
             return Err(bad());
         };
@@ -955,11 +961,14 @@ pub enum RoomRequest {
         admin_key: Vec<u8>,
     },
     /// Keep a channel's welcome message, sealed with the room's keys of
-    /// `epoch`, the room's current one. The server keeps one per room: it
-    /// takes a copy for a newer epoch from any member (members seal it
-    /// again as the group changes), and a new message in the same epoch
-    /// only with `admin`, signed with the channel's admin key (action
-    /// `welcome`). Sent on to the room as [`RoomEvent::Welcome`].
+    /// `epoch`, the room's current one. Members seal it again as the group
+    /// changes, so the server keeps up to 3 copies for the newest epoch,
+    /// one per account: a member's copy for a newer epoch replaces the
+    /// older ones, and one for the same epoch replaces only that
+    /// account's. A copy with `admin`, signed with the channel's admin key
+    /// (action `welcome`), replaces them all. The server cannot read any
+    /// of them, so members check each against the hash the signed rules
+    /// pin. Sent on to the room as [`RoomEvent::Welcome`].
     SetWelcome {
         room: String,
         epoch: u64,
@@ -978,11 +987,16 @@ pub enum RoomRequest {
     /// its name, `new_room` the room that name gives). `auth_key` is the new
     /// room's; `policy` the channel's rules for it, signed by the current
     /// admin key; `signature` the admin key's over action `move NEW_ROOM`.
-    /// `data` is a [`MoveNote`] sealed with `room`'s keys of `epoch`, its
-    /// current one, so only members of the group then can read it. The
-    /// server moves the channel (its admin key, rules and bans) to the new
-    /// room, keeps the old one for [`MOVED_ROOM_DAYS`] only to say where it
-    /// went, and sends [`RoomEvent::Moved`] to it.
+    /// `version` is `policy`'s version and `move_signature` the admin
+    /// key's over [`keys::channel_move_message`] of `room`, `new_room` and
+    /// `version`: members check it before they act on the move. `data` is
+    /// a [`MoveNote`] sealed with `room`'s keys of `epoch`, its current
+    /// one, so only members of the group then can read it. The server
+    /// checks `version` and `move_signature`, moves the channel (its admin
+    /// key, rules and bans) to the new room, keeps the old one for
+    /// [`MOVED_ROOM_DAYS`] only to say where it went, and sends
+    /// [`RoomEvent::Moved`] to it. A refusal is an `Error` naming `room`
+    /// and `move_channel`.
     MoveChannel {
         room: String,
         new_room: String,
@@ -991,6 +1005,9 @@ pub enum RoomRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
         policy: moderation::SignedPolicy,
+        version: u64,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        move_signature: Vec<u8>,
         epoch: u64,
         #[serde(with = "serde_with::As::<crate::B64>")]
         data: Vec<u8>,
@@ -1212,9 +1229,7 @@ pub enum RoomEvent {
         created: bool,
     },
     /// The note was left.
-    Delivered {
-        to: String,
-    },
+    Delivered { to: String },
     /// The room is open. `sub` is this connection's number in it, `others`
     /// those of the room's other connections, and `exists` whether it has a
     /// group yet.
@@ -1255,27 +1270,15 @@ pub enum RoomEvent {
     /// The channel's rules do not allow this account: it is banned, or its
     /// server is not allowed. Sent instead of `Opened`, or when new rules
     /// rule it out; the room is then closed for this connection.
-    Banned {
-        room: String,
-    },
+    Banned { room: String },
     /// A channel admin put this connection out of the room.
-    Kicked {
-        room: String,
-    },
+    Kicked { room: String },
     /// Another connection opened the room.
-    Joined {
-        room: String,
-        sub: u32,
-    },
+    Joined { room: String, sub: u32 },
     /// Another connection left the room.
-    Left {
-        room: String,
-        sub: u32,
-    },
+    Left { room: String, sub: u32 },
     /// The room was deleted, or does not exist any more.
-    Closed {
-        room: String,
-    },
+    Closed { room: String },
     /// Answer to `Fetch`; `epoch` is `None` when the group does not exist.
     State {
         room: String,
@@ -1290,16 +1293,10 @@ pub enum RoomEvent {
         group_info: Option<Vec<u8>>,
     },
     /// Your `Create` or `Commit` was accepted: the group is now in `epoch`.
-    Accepted {
-        room: String,
-        epoch: u64,
-    },
+    Accepted { room: String, epoch: u64 },
     /// Your `Create` or `Commit` was turned away, usually because another
     /// came first. Fetch and try again.
-    Rejected {
-        room: String,
-        reason: String,
-    },
+    Rejected { room: String, reason: String },
     /// Someone else's commit was accepted.
     Committed {
         room: String,
@@ -1315,10 +1312,7 @@ pub enum RoomEvent {
         data: Vec<u8>,
     },
     /// You hold the floor; start sending audio.
-    TalkGranted {
-        room: String,
-        stream: u32,
-    },
+    TalkGranted { room: String, stream: u32 },
     /// The floor is taken; `note` is the talker's.
     Busy {
         room: String,
@@ -1384,26 +1378,27 @@ pub enum RoomEvent {
         frames: Vec<Vec<u8>>,
     },
     /// A voice turn was stored: it is in the room's history now.
-    TurnStored {
-        room: String,
-        turn: TurnInfo,
-    },
-    /// The channel in `room` moved to `new_room`: `data` is its
-    /// [`MoveNote`], sealed with the room's keys of `epoch`. Sent to the
-    /// room when it moves, and after `Opened` to anyone who opens it later.
+    TurnStored { room: String, turn: TurnInfo },
+    /// The channel in `room` moved to `new_room`: `version` and
+    /// `signature` are the admins' signed word for it
+    /// ([`keys::channel_move_message`]), and `data` its [`MoveNote`],
+    /// sealed with the room's keys of `epoch`. Sent to the room when it
+    /// moves, and after `Opened` to anyone who opens it later.
     Moved {
         room: String,
         new_room: String,
+        version: u64,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        signature: Vec<u8>,
         epoch: u64,
         #[serde(with = "serde_with::As::<crate::B64>")]
         data: Vec<u8>,
     },
     /// Answer to `PrivateChannelCreate`: the invite-only channel is made.
-    PrivateChannel {
-        room: String,
-    },
-    /// A channel's welcome message, sealed with the room's keys of `epoch`:
-    /// after `Opened`, and whenever a new copy is kept.
+    PrivateChannel { room: String },
+    /// A copy of a channel's welcome message, sealed with the room's keys
+    /// of `epoch`: every copy kept, after `Opened`, and each new one as it
+    /// is kept. Several may come for one room.
     Welcome {
         room: String,
         epoch: u64,
@@ -1414,18 +1409,20 @@ pub enum RoomEvent {
     /// offering to fetch it, but keep their own copy unless its sender or
     /// a channel admin also says so in a signed note: the server alone
     /// cannot delete what a device kept.
-    Removed {
-        room: String,
-        seq: u64,
-    },
+    Removed { room: String, seq: u64 },
     /// How much of the room's history is kept changed: the conversation's
     /// setting, or the server's.
-    RetentionChanged {
-        room: String,
-        retention: Retention,
-    },
+    RetentionChanged { room: String, retention: Retention },
+    /// A request was refused. `room` and `request` (its `type`, such as
+    /// `move_channel`) say which one, where the request named a room, so
+    /// a device can tell its own background requests from what the user
+    /// asked for.
     Error {
         message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String>,
     },
 }
 
@@ -1805,8 +1802,33 @@ mod tests {
         // The key is not shown in logs.
         assert!(!format!("{private:?}").contains(&to_b64(&[7; 32])));
 
+        // Names with characters that mean something in URLs or forms, a
+        // line break, and a long name all read back exactly.
+        for name in [
+            "Tom & Jerry",
+            "C++ fans",
+            "100% + more",
+            "a/b?c#d",
+            "two\nlines",
+            "Caf\u{e9} \u{130}stanbul \u{1f600}",
+            &"long name ".repeat(40),
+        ] {
+            let link = ChannelLink {
+                domain: "example.org".into(),
+                name: name.trim().to_string(),
+                key: Some([3; 32]),
+            };
+            let text = link.to_string();
+            assert!(!text.contains(['\n', ' ', '&', '+']), "{text}");
+            assert_eq!(text.parse::<ChannelLink>().unwrap(), link, "{text}");
+        }
+        // A plus sign written into a link by hand stays a plus sign.
+        let typed: ChannelLink = "heimdall://channel/example.org/a+b%26c".parse().unwrap();
+        assert_eq!(typed.name, "a+b&c");
+
         for bad in [
             "https://example.org/x",
+            "heimdall://channel/example.org/%FF",
             "heimdall://channel/example.org",
             "heimdall://channel/example.org/x#short",
             "heimdall://contact/example.org/x",

@@ -938,3 +938,21 @@ fn bo_current(bo: &mut Device, server: &Server) -> Vec<u8> {
     server.catch_up(bo);
     bo.seal_text(&room(), b"now").unwrap()
 }
+
+#[test]
+fn a_move_signature_covers_its_rooms_and_version() {
+    let admin = ChannelAdmin::generate();
+    let signature = admin.sign_move("old", "new", 7);
+    let check = |from: &str, to: &str, version: u64| {
+        heimdall_proto::keys::verify(
+            &admin.public(),
+            &heimdall_proto::keys::channel_move_message(from, to, version),
+            &signature,
+        )
+    };
+    assert!(check("old", "new", 7));
+    // Played again at another version, or for other rooms, it fails.
+    assert!(!check("old", "new", 8));
+    assert!(!check("old", "other", 7));
+    assert!(!check("new", "old", 7));
+}

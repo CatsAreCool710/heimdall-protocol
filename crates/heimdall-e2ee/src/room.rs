@@ -145,10 +145,11 @@ impl ChannelAdmin {
         self.0.sign(&message).to_bytes().to_vec()
     }
 
-    /// Signs moving the channel from room `from` to room `to`, for members
-    /// to check with the channel's admin key.
-    pub fn sign_move(&self, from: &str, to: &str) -> Vec<u8> {
-        let message = heimdall_proto::keys::channel_move_message(from, to);
+    /// Signs moving the channel from room `from` to room `to`, with
+    /// `version` the version of its rules there, for members to check with
+    /// the channel's admin key.
+    pub fn sign_move(&self, from: &str, to: &str, version: u64) -> Vec<u8> {
+        let message = heimdall_proto::keys::channel_move_message(from, to, version);
         self.0.sign(&message).to_bytes().to_vec()
     }
 
