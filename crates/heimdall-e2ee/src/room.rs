@@ -2,10 +2,9 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 use heimdall_proto::keys::room_proof_message;
-use hkdf::Hkdf;
-use sha2::Sha256;
+use zeroize::Zeroizing;
 
-use crate::account::{open, random32, seal};
+use crate::account::{derive, open, random32, seal};
 
 /// A room's key. Its id, its auth key and its wrapping key all come from it.
 /// Wiped from memory when dropped.
@@ -37,7 +36,7 @@ impl RoomKey {
         RoomKey(heimdall_proto::channel_room_key(name, domain))
     }
 
-    fn part(&self, label: &str) -> [u8; 32] {
+    fn part(&self, label: &str) -> Zeroizing<[u8; 32]> {
         derive(&self.0, label)
     }
 
@@ -117,7 +116,7 @@ pub struct ChannelAdmin(SigningKey);
 
 impl ChannelAdmin {
     pub fn generate() -> ChannelAdmin {
-        ChannelAdmin(SigningKey::from_bytes(&random32()))
+        ChannelAdmin(SigningKey::from_bytes(&Zeroizing::new(random32())))
     }
 
     pub fn from_bytes(bytes: &[u8; 32]) -> ChannelAdmin {
@@ -139,9 +138,17 @@ impl ChannelAdmin {
         self.0.sign(&message).to_bytes().to_vec()
     }
 
-    /// Hands the channel to `next`.
-    pub fn hand_over(&self, room: &str, next: &ChannelAdmin) -> Vec<u8> {
-        let message = heimdall_proto::moderation::handover_message(room, &next.public());
+    /// Hands the channel to `next`, as its handover `at`
+    /// ([`heimdall_proto::moderation::ChannelState::next_handover`] of the
+    /// channel's current state).
+    pub fn hand_over(
+        &self,
+        room: &str,
+        at: &heimdall_proto::moderation::NextHandover,
+        next: &ChannelAdmin,
+    ) -> Vec<u8> {
+        let message =
+            heimdall_proto::moderation::handover_message(room, at.index, &at.prev, &next.public());
         self.0.sign(&message).to_bytes().to_vec()
     }
 
@@ -170,14 +177,6 @@ impl std::fmt::Debug for ChannelAdmin {
     }
 }
 
-fn derive(secret: &[u8], label: &str) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    Hkdf::<Sha256>::new(None, secret)
-        .expand(label.as_bytes(), &mut out)
-        .expect("32 bytes is a valid length");
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,15 +196,17 @@ mod tests {
         };
         assert_eq!(a.sign_policy(&rules).open(&a.public()), Some(rules.clone()));
         assert_eq!(a.sign_policy(&rules).open(&b.public()), None);
-        let state = heimdall_proto::moderation::ChannelState {
-            admin_key: Some(b.public()),
-            handovers: vec![heimdall_proto::moderation::Handover {
-                from: a.public(),
-                to: b.public(),
-                signature: a.hand_over(&general.id(), &b),
-            }],
+        let mut state = heimdall_proto::moderation::ChannelState {
+            admin_key: Some(a.public()),
+            handovers: Vec::new(),
             policy: None,
         };
+        let at = state.next_handover(&general.id()).unwrap();
+        assert!(state.hand_over(
+            &general.id(),
+            b.public(),
+            a.hand_over(&general.id(), &at, &b)
+        ));
         assert!(state.follows_from(&general.id(), &a.public()));
         assert!(state.follows_from(&general.id(), &b.public()));
         assert!(!state.follows_from(&general.id(), &ChannelAdmin::generate().public()));

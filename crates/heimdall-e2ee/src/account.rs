@@ -16,13 +16,24 @@ use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
+use zeroize::Zeroizing;
 
-fn derive(secret: &[u8], label: &str) -> [u8; 32] {
-    let mut out = [0u8; 32];
+/// A key derived from a secret, wiped from memory when dropped.
+pub(crate) fn derive(secret: &[u8], label: &str) -> Zeroizing<[u8; 32]> {
+    let mut out = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(None, secret)
-        .expand(label.as_bytes(), &mut out)
+        .expand(label.as_bytes(), out.as_mut())
         .expect("32 bytes is a valid length");
     out
+}
+
+/// A secret of 32 bytes from opened plaintext, which is wiped.
+fn secret_from(plain: Zeroizing<Vec<u8>>) -> anyhow::Result<AccountSecret> {
+    let bytes: &[u8; 32] = plain
+        .as_slice()
+        .try_into()
+        .map_err(|_| anyhow!("the account secret has the wrong size"))?;
+    Ok(AccountSecret(*bytes))
 }
 
 /// 32 random bytes.
@@ -79,8 +90,15 @@ impl AccountSecret {
         AccountSecret(bytes)
     }
 
+    /// A copy of the secret, for keeping it. The copy is the caller's to
+    /// wipe (`zeroize`).
     pub fn to_bytes(&self) -> [u8; 32] {
         self.0
+    }
+
+    /// The secret, without copying it.
+    pub(crate) fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
     }
 
     fn identity(&self) -> SigningKey {
@@ -88,10 +106,11 @@ impl AccountSecret {
     }
 
     fn inbox(&self) -> BoxSecret {
-        BoxSecret::from_bytes(derive(&self.0, "heimdall inbox key v1"))
+        // crypto_box wipes its secret key when dropped.
+        BoxSecret::from_bytes(*derive(&self.0, "heimdall inbox key v1"))
     }
 
-    fn vault_key(&self) -> [u8; 32] {
+    fn vault_key(&self) -> Zeroizing<[u8; 32]> {
         derive(&self.0, "heimdall vault key v1")
     }
 
@@ -143,9 +162,7 @@ impl AccountSecret {
         let wrap = derive(&recovery_entropy(key)?, "heimdall recovery key v1");
         let plain = open(&wrap, &recovery_aad(address), sealed)
             .map_err(|_| anyhow!("that recovery key does not open this account's keys"))?;
-        Ok(AccountSecret(plain.try_into().map_err(|_| {
-            anyhow!("the account secret has the wrong size")
-        })?))
+        secret_from(Zeroizing::new(plain))
     }
 
     /// Seals the vault for the account's devices.
@@ -206,17 +223,29 @@ impl AccountSecret {
     }
 
     /// Opens an invitation from the inbox, for this account (`me`). Checks
-    /// that its sender signed it and that it was meant for us.
+    /// that it was meant for us and that the identity key it carries
+    /// signed it. Whether that key really is the sender's (`from`) is for
+    /// the caller to check, against the directory or the key it knows for
+    /// that contact.
     pub fn open_invite(&self, me: &str, sealed: &[u8]) -> anyhow::Result<Invite> {
-        let plain = self
-            .inbox()
-            .unseal(sealed)
-            .map_err(|_| anyhow!("not sealed to this account"))?;
+        let plain = Zeroizing::new(
+            self.inbox()
+                .unseal(sealed)
+                .map_err(|_| anyhow!("not sealed to this account"))?,
+        );
         let invite: Invite = serde_json::from_slice(&plain)?;
         if !heimdall_proto::same_address(&invite.to, me) {
             bail!("an invitation for someone else");
         }
-        let room_key = invite.room_key().ok_or_else(|| anyhow!("bad room key"))?;
+        let room_key = Zeroizing::new(invite.room_key().ok_or_else(|| anyhow!("bad room key"))?);
+        // An admin key that does not read is refused, not left out of what
+        // is checked.
+        let admin_key = match &invite.admin {
+            Some(_) => Some(Zeroizing::new(
+                invite.admin_key().ok_or_else(|| anyhow!("bad admin key"))?,
+            )),
+            None => None,
+        };
         let signature = from_b64(&invite.signature).unwrap_or_default();
         if !invite.identity.verify()
             || !heimdall_proto::keys::verify(
@@ -225,12 +254,11 @@ impl AccountSecret {
                     &invite.from,
                     &invite.to,
                     invite.time,
-                    &room_key,
+                    &*room_key,
                     invite
                         .admin
                         .as_ref()
-                        .zip(invite.admin_key())
-                        .as_ref()
+                        .zip(admin_key.as_ref())
                         .map(|(g, k)| (g.channel.as_str(), k.as_slice())),
                 ),
                 &signature,
@@ -242,8 +270,9 @@ impl AccountSecret {
     }
 }
 
-/// An invitation to talk, left sealed in someone's inbox.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// An invitation to talk, left sealed in someone's inbox. Its `Debug`
+/// leaves out the room key and any admin key.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Invite {
     /// The sender's address, `name@domain`.
     pub from: String,
@@ -297,12 +326,32 @@ impl Invite {
     }
 }
 
+impl std::fmt::Debug for Invite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invite")
+            .field("from", &self.from)
+            .field("to", &self.to)
+            .field("time", &self.time)
+            .field("identity", &self.identity)
+            .field("admin", &self.admin)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A channel's admin key, handed to a new admin in an invitation whose
-/// room key is the channel's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// room key is the channel's. Its `Debug` leaves the key out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminGrant {
     pub channel: String,
     key: String,
+}
+
+impl std::fmt::Debug for AdminGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminGrant")
+            .field("channel", &self.channel)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A new recovery key: twelve words (BIP39, 128 random bits), for the
@@ -320,7 +369,7 @@ pub fn recovery_key() -> Vec<String> {
 
 /// Reads a recovery key as typed: case, numbering, commas and extra
 /// spaces do not matter.
-fn recovery_entropy(typed: &str) -> anyhow::Result<Vec<u8>> {
+fn recovery_entropy(typed: &str) -> anyhow::Result<Zeroizing<Vec<u8>>> {
     let words: Vec<String> = typed
         .split(|c: char| !c.is_ascii_alphabetic())
         .filter(|w| !w.is_empty())
@@ -328,7 +377,7 @@ fn recovery_entropy(typed: &str) -> anyhow::Result<Vec<u8>> {
         .collect();
     let mnemonic = bip39::Mnemonic::parse_normalized(&words.join(" "))
         .map_err(|e| anyhow!("that is not a recovery key: {e}"))?;
-    Ok(mnemonic.to_entropy())
+    Ok(Zeroizing::new(mnemonic.to_entropy()))
 }
 
 fn recovery_aad(address: &str) -> Vec<u8> {
@@ -391,18 +440,19 @@ impl Link {
         Link { state, message }
     }
 
-    fn key(self, theirs: &[u8]) -> anyhow::Result<[u8; 32]> {
-        let shared = self
-            .state
-            .finish(theirs)
-            .map_err(|_| anyhow!("the other device's linking message is not valid"))?;
+    fn key(self, theirs: &[u8]) -> anyhow::Result<Zeroizing<[u8; 32]>> {
+        let shared = Zeroizing::new(
+            self.state
+                .finish(theirs)
+                .map_err(|_| anyhow!("the other device's linking message is not valid"))?,
+        );
         Ok(derive(&shared, "heimdall link key v1"))
     }
 
     /// The device that has the secret: seals it for the new device.
     pub fn send(self, theirs: &[u8], secret: &AccountSecret) -> anyhow::Result<Vec<u8>> {
         Ok(seal(
-            &self.key(theirs)?,
+            &*self.key(theirs)?,
             b"heimdall link secret v1",
             &secret.0,
         ))
@@ -410,11 +460,9 @@ impl Link {
 
     /// The new device: opens the secret. Fails if the codes did not match.
     pub fn receive(self, theirs: &[u8], sealed: &[u8]) -> anyhow::Result<AccountSecret> {
-        let plain = open(&self.key(theirs)?, b"heimdall link secret v1", sealed)
+        let plain = open(&*self.key(theirs)?, b"heimdall link secret v1", sealed)
             .map_err(|_| anyhow!("the code did not match"))?;
-        Ok(AccountSecret(plain.try_into().map_err(|_| {
-            anyhow!("the account secret has the wrong size")
-        })?))
+        secret_from(Zeroizing::new(plain))
     }
 }
 
@@ -452,6 +500,52 @@ mod tests {
         let invite = sam.open_invite("sam@a.org", &sealed).unwrap();
         assert_eq!(invite.admin.as_ref().unwrap().channel, "Lobby");
         assert_eq!(invite.admin_key(), Some(admin));
+    }
+
+    #[test]
+    fn an_invitation_with_an_unreadable_admin_key_is_refused() {
+        let kim = AccountSecret::generate();
+        let sam = AccountSecret::generate();
+        let room = random32();
+        // Signed as if it carried no admin key, with one that does not read.
+        let time = 1;
+        let signature = kim
+            .identity()
+            .sign(&Invite::signed_message(
+                "kim@a.org",
+                "sam@a.org",
+                time,
+                &room,
+                None,
+            ))
+            .to_bytes();
+        let invite = Invite {
+            from: "kim@a.org".into(),
+            to: "sam@a.org".into(),
+            time,
+            identity: kim.identity_info(),
+            room_key: to_b64(&room),
+            admin: Some(AdminGrant {
+                channel: "Lobby".into(),
+                key: "not a key".into(),
+            }),
+            signature: to_b64(&signature),
+        };
+        let sealed = BoxPublic::from_slice(&sam.identity_info().inbox_key)
+            .unwrap()
+            .seal(
+                &mut rand::rngs::OsRng,
+                &serde_json::to_vec(&invite).unwrap(),
+            )
+            .unwrap();
+        let err = sam.open_invite("sam@a.org", &sealed).unwrap_err();
+        assert!(err.to_string().contains("admin key"), "{err}");
+        // And its Debug gives no key away.
+        let shown = format!("{invite:?}");
+        assert!(
+            !shown.contains(&to_b64(&room)) && !shown.contains("not a key"),
+            "{shown}"
+        );
     }
 
     #[test]
