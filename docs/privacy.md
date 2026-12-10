@@ -24,6 +24,8 @@ talk. This page says what the server keeps and sees, and why.
 | How long each person wants contact conversations kept, if they chose: the account, the room and the setting | The shorter of the two people's choices counts. Only stored for someone who changed it, and it links them to that room. |
 | Each account's own history setting, and the last announcement it was shown | What it is given of stored history, and announcements not shown yet. |
 | Announcements and the message of the day | From the server's admins to everyone, kept a week by default. |
+| Server invitations: a hash of each code, who made it, uses left and when it expires | To let someone sign up when sign-ups are closed. The code itself is not stored, and nothing records who signed up with which invitation. |
+| Each device that stays logged in: a hash of its token, the name it gave, when it logged in and was last used | So you can see your devices and log one out. |
 
 It does not store contact lists, channel memberships, who created what,
 or who said what: your lists live in your sealed vault, and stored history

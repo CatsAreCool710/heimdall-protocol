@@ -482,8 +482,46 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key_device: Option<String>,
     },
-    /// Log out for good on this device: its device token and certificate go.
-    ForgetDevice,
+    /// Ask for an account and, once it is made, log in with it, as
+    /// `Login` does: the first message on a connection, only over TLS.
+    /// The server's sign-up setting ([`SignupMode`]) decides, unless
+    /// `invite` holds a valid server invitation ([`InviteRequest`]),
+    /// which lets the account in even when sign-ups are closed or need
+    /// approval. Answered with `Welcome`, as a login; with
+    /// `SignupPending` when an admin must approve it first (then the
+    /// connection closes); or with an `Error` saying why not.
+    Signup {
+        username: String,
+        password: String,
+        protocol: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        invite: Option<String>,
+        /// For the admins who approve sign-ups: who this is.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        note: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        key_device: Option<String>,
+    },
+    /// Log a device out for good: its device token and certificate go.
+    /// Without `device`, this one; with it, another of the account's
+    /// devices, by its id in [`ServerMessage::DeviceList`], which is then
+    /// sent again.
+    ForgetDevice {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<i64>,
+    },
+    /// Ask which devices stay logged in to this account; answered with
+    /// `DeviceList`.
+    ListDevices,
+    /// Change the account's password. As on the account web page, every
+    /// other device and browser is logged out; this connection stays,
+    /// and its device token (if it has one) is replaced: the answer is
+    /// `PasswordChanged`, or an `Error`.
+    ChangePassword { old: String, new: String },
+    /// Server invitations: codes that let someone sign up.
+    Invite { request: InviteRequest },
     /// Get push notifications about the inbox on this device while it is
     /// not connected. Needs a device token. `endpoint` is the UnifiedPush
     /// or Web Push endpoint; `p256dh` and `auth` are base64url, as in Web Push.
@@ -708,6 +746,34 @@ pub enum ServerMessage {
         pending: Vec<PendingSignup>,
         accounts: Vec<AccountInfo>,
     },
+    /// Answer to `Signup`: the account `address` is made, and waits for an
+    /// admin to approve it. The connection closes after this.
+    SignupPending {
+        address: String,
+    },
+    /// Answer to `ChangePassword`: the new password is set, and every other
+    /// device and browser logged out. `device_token`, when this connection
+    /// logged in with one, replaces it: keep it as the old one was.
+    PasswordChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_token: Option<String>,
+    },
+    /// Answer to `ListDevices`, and after another device is forgotten.
+    DeviceList {
+        devices: Vec<DeviceInfo>,
+    },
+    /// Answer to [`InviteRequest::Create`]. `code` is shown once: the
+    /// server keeps only its hash. `link` is the [`InviteLink`] holding it.
+    InviteCreated {
+        invite: InviteInfo,
+        code: String,
+        link: String,
+    },
+    /// Answer to [`InviteRequest::List`] and `Revoke`: the invitations
+    /// this account may see (an admin, all of the server's).
+    Invites {
+        invites: Vec<InviteInfo>,
+    },
     /// Something about rooms: conversations.
     Room {
         event: RoomEvent,
@@ -757,7 +823,37 @@ impl std::fmt::Debug for ClientMessage {
                 .field("device", device)
                 .field("key_device", key_device)
                 .finish(),
-            ClientMessage::ForgetDevice => f.write_str("ForgetDevice"),
+            ClientMessage::Signup {
+                username,
+                password: _,
+                protocol,
+                invite,
+                note,
+                device,
+                key_device,
+            } => f
+                .debug_struct("Signup")
+                .field("username", username)
+                .field("password", &Redacted)
+                .field("protocol", protocol)
+                .field("invite", &redacted(invite))
+                .field("note", note)
+                .field("device", device)
+                .field("key_device", key_device)
+                .finish(),
+            ClientMessage::ForgetDevice { device } => f
+                .debug_struct("ForgetDevice")
+                .field("device", device)
+                .finish(),
+            ClientMessage::ListDevices => f.write_str("ListDevices"),
+            ClientMessage::ChangePassword { old: _, new: _ } => f
+                .debug_struct("ChangePassword")
+                .field("old", &Redacted)
+                .field("new", &Redacted)
+                .finish(),
+            ClientMessage::Invite { request } => {
+                f.debug_struct("Invite").field("request", request).finish()
+            }
             ClientMessage::PushSubscribe {
                 endpoint,
                 p256dh,
@@ -926,6 +1022,31 @@ impl std::fmt::Debug for ServerMessage {
                 .field("pending", pending)
                 .field("accounts", accounts)
                 .finish(),
+            ServerMessage::SignupPending { address } => f
+                .debug_struct("SignupPending")
+                .field("address", address)
+                .finish(),
+            ServerMessage::PasswordChanged { device_token } => f
+                .debug_struct("PasswordChanged")
+                .field("device_token", &redacted(device_token))
+                .finish(),
+            ServerMessage::DeviceList { devices } => f
+                .debug_struct("DeviceList")
+                .field("devices", devices)
+                .finish(),
+            ServerMessage::InviteCreated {
+                invite,
+                code: _,
+                link: _,
+            } => f
+                .debug_struct("InviteCreated")
+                .field("invite", invite)
+                .field("code", &Redacted)
+                .field("link", &Redacted)
+                .finish(),
+            ServerMessage::Invites { invites } => {
+                f.debug_struct("Invites").field("invites", invites).finish()
+            }
             ServerMessage::Room { event } => f.debug_struct("Room").field("event", event).finish(),
         }
     }
@@ -1571,6 +1692,147 @@ pub struct AccountInfo {
     pub disabled: bool,
 }
 
+/// A device that stays logged in to the account, in
+/// [`ServerMessage::DeviceList`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceInfo {
+    /// What to forget it by ([`ClientMessage::ForgetDevice`]).
+    pub id: i64,
+    /// The name it gave when it logged in, such as "Kim's laptop".
+    pub name: String,
+    /// When it logged in, in seconds since 1970.
+    pub created_at: i64,
+    /// When it last logged in again, if it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<i64>,
+    /// The device this list was asked from.
+    #[serde(default)]
+    pub this_device: bool,
+}
+
+/// Most people one server invitation lets in.
+pub const MAX_INVITE_USES: u32 = 1000;
+/// Longest a server invitation lasts, in days.
+pub const MAX_INVITE_DAYS: u32 = 365;
+
+/// Server invitations: codes that let someone sign up even when sign-ups
+/// are closed or need approval. Admins may always make them; other people
+/// only if the server allows it, and then for one person each. Answered
+/// with `InviteCreated` or `Invites`, or an `Error`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum InviteRequest {
+    /// Make one, for `uses` people (1 if not given; only admins may give
+    /// more), lasting `days` (the server's default if not given).
+    Create {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        uses: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        days: Option<u32>,
+    },
+    /// List the invitations still usable: one's own, or for an admin, all.
+    List,
+    /// Withdraw one, by its id: one's own, or for an admin, any.
+    Revoke { id: i64 },
+}
+
+/// A server invitation, as listed. Its code is not kept, so not shown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteInfo {
+    pub id: i64,
+    /// How many more people it lets in.
+    pub uses_left: u32,
+    /// How many it has let in.
+    pub used: u32,
+    /// When it was made and when it stops working, in seconds since 1970.
+    pub created_at: i64,
+    pub expires_at: i64,
+    /// Who made it; `None` for the server's command line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
+/// Whether text is shaped like an invitation code: 16 to 64 base64url
+/// characters. Whether it is a valid one only the server can tell.
+pub fn valid_invite_code(code: &str) -> bool {
+    (16..=64).contains(&code.len())
+        && code
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// A link that opens an app's sign-up with a server invitation: the
+/// server's domain, where to connect if not found from the domain, and the
+/// code. Written `heimdall://invite?domain=DOMAIN&server=URL&code=CODE`,
+/// like the account page's `heimdall://login?...` links.
+#[derive(Clone, PartialEq, Eq)]
+pub struct InviteLink {
+    pub domain: String,
+    /// The WebSocket URL (`wss://...`), when the server does not live at
+    /// its domain's discovery document.
+    pub server: Option<String>,
+    pub code: String,
+}
+
+impl std::fmt::Debug for InviteLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("InviteLink")
+            .field("domain", &self.domain)
+            .field("server", &self.server)
+            .field("code", &Redacted)
+            .finish()
+    }
+}
+
+impl std::fmt::Display for InviteLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut url = url::Url::parse("heimdall://invite").expect("a valid URL");
+        {
+            let mut query = url.query_pairs_mut();
+            query.append_pair("domain", &self.domain);
+            if let Some(server) = &self.server {
+                query.append_pair("server", server);
+            }
+            query.append_pair("code", &self.code);
+        }
+        f.write_str(url.as_str())
+    }
+}
+
+impl std::str::FromStr for InviteLink {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<InviteLink, String> {
+        let bad = || "That is not a Heimdall invitation link.".to_string();
+        let url = url::Url::parse(s.trim()).map_err(|_| bad())?;
+        if url.scheme() != "heimdall" || url.host_str() != Some("invite") {
+            return Err(bad());
+        }
+        let get = |key: &str| {
+            url.query_pairs()
+                .find(|(k, _)| k == key)
+                .map(|(_, v)| v.trim().to_string())
+        };
+        let domain = validate_domain(&get("domain").ok_or_else(bad)?).map_err(|_| bad())?;
+        let server = get("server").filter(|s| !s.is_empty());
+        if server
+            .as_deref()
+            .is_some_and(|s| !s.starts_with("wss://") && !s.starts_with("ws://"))
+        {
+            return Err(bad());
+        }
+        let code = get("code").ok_or_else(bad)?;
+        if !valid_invite_code(&code) {
+            return Err(bad());
+        }
+        Ok(InviteLink {
+            domain,
+            server,
+            code,
+        })
+    }
+}
+
 impl ClientMessage {
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("client message always serializes")
@@ -2133,6 +2395,104 @@ mod tests {
             "other",
             &proof
         ));
+    }
+
+    #[test]
+    fn account_messages() {
+        let secret = "hunter2-secret-code";
+        // Old shape: a bare forget_device is this device.
+        assert_eq!(
+            ClientMessage::from_json(r#"{"type":"forget_device"}"#).unwrap(),
+            ClientMessage::ForgetDevice { device: None }
+        );
+        let forget = ClientMessage::ForgetDevice { device: Some(4) };
+        assert_eq!(forget.to_json(), r#"{"type":"forget_device","device":4}"#);
+        let invite = ClientMessage::Invite {
+            request: InviteRequest::Create {
+                uses: None,
+                days: Some(3),
+            },
+        };
+        assert_eq!(
+            invite.to_json(),
+            r#"{"type":"invite","request":{"action":"create","days":3}}"#
+        );
+        assert_eq!(ClientMessage::from_json(&invite.to_json()).unwrap(), invite);
+        let shown = [
+            ClientMessage::Signup {
+                username: "kim".into(),
+                password: secret.into(),
+                protocol: 1,
+                invite: Some(secret.into()),
+                note: String::new(),
+                device: None,
+                key_device: None,
+            },
+            ClientMessage::ChangePassword {
+                old: secret.into(),
+                new: secret.into(),
+            },
+        ]
+        .map(|m| format!("{m:?}"));
+        let answers = [
+            ServerMessage::PasswordChanged {
+                device_token: Some(secret.into()),
+            },
+            ServerMessage::InviteCreated {
+                invite: InviteInfo {
+                    id: 1,
+                    uses_left: 1,
+                    used: 0,
+                    created_at: 1,
+                    expires_at: 2,
+                    by: None,
+                },
+                code: secret.into(),
+                link: secret.into(),
+            },
+        ];
+        for text in shown
+            .iter()
+            .chain(&answers.clone().map(|m| format!("{m:?}")))
+        {
+            assert!(!text.contains(secret), "{text}");
+        }
+        for m in answers {
+            assert_eq!(ServerMessage::from_json(&m.to_json()).unwrap(), m);
+        }
+    }
+
+    #[test]
+    fn invite_links_round_trip() {
+        let link = InviteLink {
+            domain: "example.org".into(),
+            server: Some("wss://ptt.example.org/ws".into()),
+            code: "abcdefghijklmnop_-12".into(),
+        };
+        let text = link.to_string();
+        assert!(
+            text.starts_with("heimdall://invite?domain=example.org&server=wss%3A%2F%2F"),
+            "{text}"
+        );
+        assert_eq!(text.parse::<InviteLink>().unwrap(), link);
+        assert!(!format!("{link:?}").contains(&link.code));
+        let bare = InviteLink {
+            server: None,
+            ..link
+        };
+        assert_eq!(bare.to_string().parse::<InviteLink>().unwrap(), bare);
+        for bad in [
+            "heimdall://login?domain=example.org&code=abcdefghijklmnop",
+            "heimdall://invite?domain=example.org",
+            "heimdall://invite?domain=example.org&code=short",
+            "heimdall://invite?domain=bad%20domain&code=abcdefghijklmnop",
+            "heimdall://invite?domain=example.org&server=https%3A%2F%2Fx&code=abcdefghijklmnop",
+            "https://example.org/invite",
+        ] {
+            assert!(bad.parse::<InviteLink>().is_err(), "{bad}");
+        }
+        assert!(valid_invite_code("abcdefghijklmnop"));
+        assert!(!valid_invite_code("abcdefghijklmno p"));
     }
 
     #[test]
