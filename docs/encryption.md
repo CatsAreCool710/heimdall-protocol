@@ -197,16 +197,24 @@ Everything an admin does is signed with it:
   connection out** of the room: signed together with the connection's
   challenge, so they cannot be replayed on another connection.
 - **Removing an admin** makes a new admin key, signed over by the old one;
-  the other admins get the new one. Members keep the chain of handovers, so
-  a server cannot slip in a key of its own: the first admin key a member
-  sees is trusted, and later ones only if they follow from it.
+  the other admins get the new one. Each handover names its place in the
+  channel's chain (1 for the first) and the hash of the handover before
+  (for the first, of the channel's first admin key), and the old key signs
+  that together with the new key. So the chain the server keeps is one
+  line: a handover cannot be moved to another place, and a removed admin
+  cannot splice a branch of their own into it. Members pin the admin key,
+  so a server cannot slip in a key of its own: the first admin key a
+  member sees is trusted, and later ones only if the chain leads to them
+  from the pinned one.
 
 The server enforces the longest turn, taking the floor and putting
 connections out by checking signatures. It knows whose each connection is
 (see `privacy.md`), so it also enforces bans and server rules: it refuses to open the channel for an
 account the rules rule out, and puts it out as soon as new rules do. It
-reads the rules signed by the current admin key or one it was handed on
-from. The members enforce them too: each takes anyone they rule out out of
+reads the rules signed by a key of the chain it kept, each handover of
+which it checked as it came in. A member reads only the rules signed by
+the key it pinned or one the chain hands on to from it, never by a key
+before, and nothing the server hands over is taken as the starting point. The members enforce them too: each takes anyone they rule out out of
 the encrypted group and holds audio while such a member is in it, so a
 server that ignored the rules still could not let a banned person listen.
 
@@ -256,6 +264,10 @@ them.
 - The server can always claim a room has no group, so that the next device
   makes a new one, as starting a channel over does. Devices then take out
   anyone who should not be there, as for any group.
+- A member who has not seen a channel since an admin was removed has
+  pinned the admin key that admin also held. The removed admin, together
+  with the server, could show that member a chain of their own from it
+  instead of the real one. Members who saw any later key refuse it.
 - A public channel is open to anyone who knows its name, the server's
   operator included: its room key comes from the name. Bans keep people
   out, but not the server itself.

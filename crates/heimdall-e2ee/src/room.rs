@@ -139,9 +139,17 @@ impl ChannelAdmin {
         self.0.sign(&message).to_bytes().to_vec()
     }
 
-    /// Hands the channel to `next`.
-    pub fn hand_over(&self, room: &str, next: &ChannelAdmin) -> Vec<u8> {
-        let message = heimdall_proto::moderation::handover_message(room, &next.public());
+    /// Hands the channel to `next`, as its handover `at`
+    /// ([`heimdall_proto::moderation::ChannelState::next_handover`] of the
+    /// channel's current state).
+    pub fn hand_over(
+        &self,
+        room: &str,
+        at: &heimdall_proto::moderation::NextHandover,
+        next: &ChannelAdmin,
+    ) -> Vec<u8> {
+        let message =
+            heimdall_proto::moderation::handover_message(room, at.index, &at.prev, &next.public());
         self.0.sign(&message).to_bytes().to_vec()
     }
 
@@ -197,15 +205,17 @@ mod tests {
         };
         assert_eq!(a.sign_policy(&rules).open(&a.public()), Some(rules.clone()));
         assert_eq!(a.sign_policy(&rules).open(&b.public()), None);
-        let state = heimdall_proto::moderation::ChannelState {
-            admin_key: Some(b.public()),
-            handovers: vec![heimdall_proto::moderation::Handover {
-                from: a.public(),
-                to: b.public(),
-                signature: a.hand_over(&general.id(), &b),
-            }],
+        let mut state = heimdall_proto::moderation::ChannelState {
+            admin_key: Some(a.public()),
+            handovers: Vec::new(),
             policy: None,
         };
+        let at = state.next_handover(&general.id()).unwrap();
+        assert!(state.hand_over(
+            &general.id(),
+            b.public(),
+            a.hand_over(&general.id(), &at, &b)
+        ));
         assert!(state.follows_from(&general.id(), &a.public()));
         assert!(state.follows_from(&general.id(), &b.public()));
         assert!(!state.follows_from(&general.id(), &ChannelAdmin::generate().public()));
