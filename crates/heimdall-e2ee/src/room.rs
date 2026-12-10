@@ -72,8 +72,10 @@ impl RoomKey {
         )
     }
 
-    /// Seals a GroupInfo for the epoch it is for, so the server cannot
-    /// hand out an old one as current.
+    /// Seals a GroupInfo together with the epoch it is for, so the server
+    /// cannot pass an old one off under a newer epoch. It can still offer
+    /// an old one along with its own older epoch; [`crate::Device::join`]
+    /// refuses epochs older than the device has seen.
     pub fn wrap_info(&self, epoch: u64, info: &[u8]) -> Vec<u8> {
         seal(
             &self.part("heimdall room wrap v1"),

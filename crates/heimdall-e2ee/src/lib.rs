@@ -59,7 +59,7 @@ use serde::{Deserialize, Serialize};
 use sframe::frame::{EncryptedFrame, MediaFrame, MonotonicCounter};
 use sframe::key::{DecryptionKey, EncryptionKey};
 use sframe::mls::{MlsExporter, MlsKeyId, MlsKeyIdBitRange};
-use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqliteSynchronous};
 use sqlx::{ConnectOptions, Connection, Row};
 
 /// X25519, AES-128-GCM, SHA-256 and Ed25519: MLS's mandatory suite.
@@ -82,7 +82,9 @@ fn key_id_bits() -> MlsKeyIdBitRange {
 /// frames still on the way when the group moves on.
 const OLD_EPOCHS: usize = 2;
 
-/// Most audio keys kept per group: one per sender and app run, so plenty.
+/// Most audio keys kept in memory per group: one per sender and app run,
+/// so plenty. The highest frame counter heard with each key is kept in the
+/// key store as well, so dropping one from memory lets nothing replay.
 const MAX_RECEIVE_KEYS: usize = 256;
 
 /// How long a member's place in a group is valid without being renewed.
@@ -137,7 +139,9 @@ struct Group {
     send_key: Option<(u64, EncryptionKey)>,
     counter: MonotonicCounter,
     /// Keys of senders heard from, with the highest frame counter seen,
-    /// so a frame cannot be played twice.
+    /// so a frame cannot be played twice. The counters are also kept in the
+    /// key store (`heimdall_frames`), which is what counts after a restart
+    /// or once a key is dropped from here.
     receive: HashMap<(u64, u64), (DecryptionKey, u64)>,
 }
 
@@ -196,6 +200,135 @@ async fn set(conn: &mut SqliteConnection, key: &str, value: &str) -> anyhow::Res
         .execute(conn)
         .await?;
     Ok(())
+}
+
+async fn get(conn: &mut SqliteConnection, key: &str) -> anyhow::Result<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT value FROM heimdall_device WHERE key = ?")
+            .bind(key)
+            .fetch_optional(conn)
+            .await?,
+    )
+}
+
+/// Runs a database call from code that is not async, by blocking in place
+/// as `openmls_sqlx_storage` does.
+fn block<F: std::future::Future>(task: F) -> F::Output {
+    tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(task))
+}
+
+/// The id of the group a room uses now, as this device last joined or made
+/// it. Groups from before group ids were random use the room id itself.
+fn current_group_id(conn: &mut SqliteConnection, room: &str) -> GroupId {
+    block(get(conn, &format!("group:{room}")))
+        .ok()
+        .flatten()
+        .and_then(|text| unhex(&text))
+        .map(|id| GroupId::from_slice(&id))
+        .unwrap_or_else(|| GroupId::from_slice(room.as_bytes()))
+}
+
+/// Notes that the room now uses group `id`. A group it used before is
+/// marked as left behind: the room was started over, and its old group is
+/// never joined again.
+fn set_current_group(conn: &mut SqliteConnection, room: &str, id: &GroupId) -> anyhow::Result<()> {
+    let before = current_group_id(conn, room);
+    if before != *id {
+        block(set(conn, &format!("seen:{}", hex(before.as_slice())), LEFT))?;
+    }
+    block(set(conn, &format!("group:{room}"), &hex(id.as_slice())))
+}
+
+/// Marks a group that was left behind, in place of the highest epoch seen.
+const LEFT: &str = "left";
+
+/// What this device knows of a group's history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    Never,
+    /// The highest epoch it has been in, or been offered.
+    Epoch(u64),
+    /// The room was started over with another group since.
+    Left,
+}
+
+fn seen(conn: &mut SqliteConnection, id: &GroupId) -> anyhow::Result<Seen> {
+    Ok(
+        match block(get(conn, &format!("seen:{}", hex(id.as_slice()))))? {
+            None => Seen::Never,
+            Some(text) if text == LEFT => Seen::Left,
+            Some(text) => Seen::Epoch(u64::from_str(&text).unwrap_or(0)),
+        },
+    )
+}
+
+/// Raises the highest epoch seen for a group to `epoch`.
+fn raise_seen(conn: &mut SqliteConnection, id: &GroupId, epoch: u64) -> anyhow::Result<()> {
+    match seen(conn, id)? {
+        Seen::Left => Ok(()),
+        Seen::Epoch(e) if e >= epoch => Ok(()),
+        _ => block(set(
+            conn,
+            &format!("seen:{}", hex(id.as_slice())),
+            &epoch.to_string(),
+        )),
+    }
+}
+
+/// The highest frame counter opened with an audio key, from the key store.
+fn heard(
+    conn: &mut SqliteConnection,
+    group: &str,
+    epoch: u64,
+    key_id: u64,
+) -> anyhow::Result<Option<u64>> {
+    let counter: Option<i64> = block(
+        sqlx::query_scalar(
+            "SELECT counter FROM heimdall_frames WHERE grp = ? AND epoch = ? AND key_id = ?",
+        )
+        .bind(group)
+        .bind(epoch as i64)
+        .bind(key_id as i64)
+        .fetch_optional(conn),
+    )?;
+    Ok(counter.map(|c| c as u64))
+}
+
+/// Keeps the highest frame counter opened with an audio key. SQLite has
+/// signed integers only, so the bits are kept as they are.
+fn keep_heard(
+    conn: &mut SqliteConnection,
+    group: &str,
+    epoch: u64,
+    key_id: u64,
+    counter: u64,
+) -> anyhow::Result<()> {
+    block(
+        sqlx::query(
+            "INSERT INTO heimdall_frames (grp, epoch, key_id, counter) VALUES (?, ?, ?, ?) \
+             ON CONFLICT (grp, epoch, key_id) DO UPDATE SET counter = excluded.counter",
+        )
+        .bind(group)
+        .bind(epoch as i64)
+        .bind(key_id as i64)
+        .bind(counter as i64)
+        .execute(conn),
+    )?;
+    Ok(())
+}
+
+/// Forgets frame counters of epochs whose audio keys are gone, so they can
+/// no longer open anything anyway.
+fn prune_heard(conn: &mut SqliteConnection, g: &Group) {
+    let Some((oldest, _)) = g.epochs.front() else {
+        return;
+    };
+    let _ = block(
+        sqlx::query("DELETE FROM heimdall_frames WHERE grp = ? AND epoch < ?")
+            .bind(hex(g.mls.group_id().as_slice()))
+            .bind(*oldest as i64)
+            .execute(conn),
+    );
 }
 
 /// Hands SFrame a base key taken from the group earlier.
@@ -279,8 +412,33 @@ fn unhex32(text: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
-fn group_id(room: &str) -> GroupId {
-    GroupId::from_slice(room.as_bytes())
+fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok())
+        .collect()
+}
+
+/// A new group's id: the room id, a zero byte and 16 random bytes. A room
+/// that is started over gets a new group, and the new id tells the two
+/// apart, so the server cannot pass an old group off as the current one.
+fn new_group_id(room: &str, crypto: &RustCrypto) -> anyhow::Result<GroupId> {
+    let nonce = crypto
+        .random_vec(16)
+        .map_err(|e| anyhow!("no randomness: {e:?}"))?;
+    Ok(GroupId::from_slice(
+        &[room.as_bytes(), b"\0", &nonce].concat(),
+    ))
+}
+
+/// Whether `id` is one of the room's groups: made by [`new_group_id`], or
+/// the room id itself as groups made before had.
+fn is_room_group(room: &str, id: &GroupId) -> bool {
+    let (id, room) = (id.as_slice(), room.as_bytes());
+    id == room || (id.len() == room.len() + 17 && id.starts_with(room) && id[room.len()] == 0)
 }
 
 fn create_config() -> MlsGroupCreateConfig {
@@ -363,9 +521,24 @@ impl Member {
 
     /// Reads and checks a group member. `None` if anything does not check out.
     fn check(room: &str, member: &openmls::group::Member) -> Option<Member> {
+        Self::check_credential(
+            room,
+            &member.credential,
+            &member.signature_key,
+            member.index.u32(),
+        )
+    }
+
+    /// Reads and checks a credential with the signing key it goes with, at
+    /// place `leaf` in the group.
+    fn check_credential(
+        room: &str,
+        credential: &Credential,
+        leaf_key: &[u8],
+        leaf: u32,
+    ) -> Option<Member> {
         let membership: Membership =
-            serde_json::from_slice(member.credential.serialized_content()).ok()?;
-        let leaf_key = member.signature_key.as_slice();
+            serde_json::from_slice(credential.serialized_content()).ok()?;
         let cert = &membership.cert;
         if !cert.verify(&membership.identity_key)
             || !heimdall_proto::keys::verify(
@@ -381,9 +554,51 @@ impl Member {
             device: cert.device.clone(),
             identity_key: membership.identity_key,
             device_key: cert.key.clone(),
-            leaf: member.index.u32(),
+            leaf,
         })
     }
+}
+
+/// Checks a commit before it is applied: see [`Device::apply`].
+fn check_commit(
+    room: &str,
+    mls: &MlsGroup,
+    sender: &Sender,
+    staged: &StagedCommit,
+) -> anyhow::Result<()> {
+    // Devices join only by themselves, with an external commit; any other
+    // commit only takes members out. Nobody is ever added by someone else.
+    for proposal in staged.queued_proposals() {
+        match (proposal.proposal(), sender) {
+            (Proposal::Remove(_), Sender::Member(_))
+            | (Proposal::ExternalInit(_), Sender::NewMemberCommit) => {}
+            (other, _) => bail!(
+                "a commit with a {:?} proposal, which Heimdall devices never make",
+                other.proposal_type()
+            ),
+        }
+    }
+    match sender {
+        Sender::Member(leaf) => {
+            let member = mls
+                .member_at(*leaf)
+                .ok_or_else(|| anyhow!("a commit from an empty place in the group"))?;
+            if Member::check(room, &member).is_none() {
+                bail!("a commit from a member whose certificate does not check out");
+            }
+        }
+        // A joining device's credential is its new place's.
+        Sender::NewMemberCommit if staged.update_path_leaf_node().is_some() => {}
+        _ => bail!("a commit from outside the group"),
+    }
+    // The committer's place as the commit leaves it, credential and all.
+    if let Some(leaf) = staged.update_path_leaf_node()
+        && Member::check_credential(room, leaf.credential(), leaf.signature_key().as_slice(), 0)
+            .is_none()
+    {
+        bail!("a commit whose maker's certificate does not check out");
+    }
+    Ok(())
 }
 
 fn signed_note(room: &str, message: &[u8]) -> Vec<u8> {
@@ -441,6 +656,12 @@ impl Device {
                 SqliteConnectOptions::new()
                     .filename(path)
                     .create_if_missing(true)
+                    // Every audio frame heard writes its counter, so writes
+                    // must be cheap: a write-ahead log, synced at checkpoints.
+                    // A crash of the app loses nothing; a power cut may lose
+                    // the last moments.
+                    .journal_mode(SqliteJournalMode::Wal)
+                    .synchronous(SqliteSynchronous::Normal)
                     .connect()
                     .await
                     .with_context(|| format!("opening the key store {}", path.display()))?
@@ -453,6 +674,15 @@ impl Device {
         sqlx::query("CREATE TABLE IF NOT EXISTS heimdall_device (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
             .execute(&mut conn)
             .await?;
+        // The highest frame counter opened with each audio key, by group,
+        // epoch and SFrame key id, so a frame never plays twice, not even
+        // after a restart.
+        sqlx::query(
+            "CREATE TABLE IF NOT EXISTS heimdall_frames (grp TEXT NOT NULL, epoch INTEGER NOT NULL, \
+             key_id INTEGER NOT NULL, counter INTEGER NOT NULL, PRIMARY KEY (grp, epoch, key_id))",
+        )
+        .execute(&mut conn)
+        .await?;
 
         let crypto = RustCrypto::default();
         let stored = |rows: &[sqlx::sqlite::SqliteRow], key: &str| {
@@ -634,10 +864,9 @@ impl Device {
         room: &str,
     ) -> Option<&'g mut Group> {
         if !groups.contains_key(room) {
+            let id = current_group_id(conn, room);
             let provider = Provider::new(conn, crypto);
-            let mut mls = MlsGroup::load(&provider.storage, &group_id(room))
-                .ok()
-                .flatten()?;
+            let mut mls = MlsGroup::load(&provider.storage, &id).ok().flatten()?;
             // A change of ours that was never answered (the app stopped):
             // the server will tell us what happened.
             if mls.pending_commit().is_some() {
@@ -690,6 +919,18 @@ impl Device {
         let Some(mut g) = self.groups.remove(room) else {
             return;
         };
+        let id = g.mls.group_id().clone();
+        // Remember how far the group got, so the server cannot have this
+        // device join it again at an older epoch. A group made or joined
+        // that the server never took did not get anywhere.
+        if !matches!(g.pending, Some(Pending::Create | Pending::Join)) {
+            let _ = raise_seen(&mut self.conn, &id, g.mls.epoch().as_u64());
+        }
+        let _ = block(
+            sqlx::query("DELETE FROM heimdall_frames WHERE grp = ?")
+                .bind(hex(id.as_slice()))
+                .execute(&mut self.conn),
+        );
         let storage = Storage::new(&mut self.conn);
         if let Some(leaf) = g.mls.own_leaf_node() {
             let _ = SignatureKeyPair::delete(
@@ -746,14 +987,11 @@ impl Device {
         let id = room.id();
         self.forget(&id);
         let (signer, credential) = self.new_signer(&id)?;
+        let group = new_group_id(&id, &self.crypto)?;
+        set_current_group(&mut self.conn, &id, &group)?;
         let provider = Provider::new(&mut self.conn, &self.crypto);
-        let mls = MlsGroup::new_with_group_id(
-            &provider,
-            &signer,
-            &create_config(),
-            group_id(&id),
-            credential,
-        )?;
+        let mls =
+            MlsGroup::new_with_group_id(&provider, &signer, &create_config(), group, credential)?;
         let info = mls
             .export_group_info(provider.crypto(), &signer, true)?
             .tls_serialize_detached()?;
@@ -764,7 +1002,12 @@ impl Device {
     }
 
     /// Joins a room's group from the sealed GroupInfo the server keeps for
-    /// `epoch`, the epoch the server says the room is at.
+    /// `epoch`, the epoch the server says the room is at. The seal only
+    /// shows that some member made the GroupInfo for that epoch; the server
+    /// could still offer an older one along with its older epoch. So this
+    /// device remembers the highest epoch it has seen of each group, and
+    /// the groups a room left behind when it was started over, and refuses
+    /// to join any of those again.
     pub fn join(
         &mut self,
         room: &RoomKey,
@@ -782,11 +1025,21 @@ impl Device {
         else {
             bail!("not a GroupInfo");
         };
-        if info.group_id() != &group_id(&id) {
+        if !is_room_group(&id, info.group_id()) {
             bail!("the GroupInfo is for another group");
         }
         if info.epoch().as_u64() != epoch {
             bail!("the GroupInfo is for another epoch than the server says");
+        }
+        let group = info.group_id().clone();
+        match seen(&mut self.conn, &group)? {
+            Seen::Left => {
+                bail!("the server offered the group this room had before it was started over")
+            }
+            Seen::Epoch(highest) if epoch < highest => bail!(
+                "the server offered the room's group at epoch {epoch}, older than epoch {highest} this device has seen"
+            ),
+            _ => {}
         }
         let (signer, credential) = self.new_signer(&id)?;
         let provider = Provider::new(&mut self.conn, &self.crypto);
@@ -797,6 +1050,9 @@ impl Device {
             .load_psks(provider.storage())?
             .build(provider.rand(), provider.crypto(), &signer, |_| true)?
             .finalize(&provider)?;
+        raise_seen(&mut self.conn, &group, epoch)?;
+        set_current_group(&mut self.conn, &id, &group)?;
+        let provider = Provider::new(&mut self.conn, &self.crypto);
         let commit = room.wrap(&bundle.commit().tls_serialize_detached()?);
         let group_info = room.wrap_info(
             mls.epoch().as_u64(),
@@ -891,6 +1147,7 @@ impl Device {
             g.mls.merge_pending_commit(&provider)?;
         }
         g.refresh_keys(crypto);
+        prune_heard(conn, g);
         Ok(())
     }
 
@@ -915,10 +1172,16 @@ impl Device {
         }
     }
 
-    /// Applies a sealed commit the server passed on, made in `epoch`. Who
-    /// made it does not matter here: every commit the server ordered is
-    /// taken, so all members stay in step, and members that should not be
-    /// there are taken out afterwards by [`Device::tidy`].
+    /// Applies a sealed commit the server passed on, made in `epoch`.
+    ///
+    /// The commit is checked first, and refused with an error if it does
+    /// more than Heimdall devices ever do: a member's commit may only take
+    /// members out, and a device joining (an external commit) may only add
+    /// itself. Whoever made it must hold a credential that checks out
+    /// ([`Member`]). Whether that member *should* be there is for the app to
+    /// say; such members are taken out afterwards by [`Device::tidy`].
+    /// After a refused commit this device is out of step with the others,
+    /// so the app joins the group afresh.
     pub fn apply(&mut self, room: &RoomKey, epoch: u64, commit: &[u8]) -> anyhow::Result<Applied> {
         let id = room.id();
         let Device {
@@ -953,12 +1216,15 @@ impl Device {
             .try_into_protocol_message()
             .map_err(|e| anyhow!("not a group message: {e:?}"))?;
         let processed = g.mls.process_message(&provider, message)?;
+        let sender = processed.sender().clone();
         let ProcessedMessageContent::StagedCommitMessage(staged) = processed.into_content() else {
             bail!("expected a commit");
         };
+        check_commit(&id, &g.mls, &sender, &staged)?;
         g.mls.merge_staged_commit(&provider, *staged)?;
         if g.mls.is_active() {
             g.refresh_keys(crypto);
+            prune_heard(conn, g);
             return Ok(Applied::Merged);
         }
         self.forget(&id);
@@ -998,7 +1264,13 @@ impl Device {
         room: &str,
         data: &[u8],
     ) -> anyhow::Result<(Vec<u8>, Option<Member>)> {
-        let g = self.group(room).ok_or_else(|| anyhow!("not in the room"))?;
+        let Device {
+            groups,
+            conn,
+            crypto,
+            ..
+        } = self;
+        let g = Self::load(groups, conn, crypto, room).ok_or_else(|| anyhow!("not in the room"))?;
         let frame = EncryptedFrame::try_new(data)?;
         let key_id = frame.header().key_id();
         let mls_id = MlsKeyId::from_key_id(key_id, key_id_bits());
@@ -1011,6 +1283,7 @@ impl Device {
             .ok_or_else(|| anyhow!("audio from an epoch this device does not have"))?;
         let epoch = *epoch;
         let counter = frame.header().counter();
+        let group = hex(g.mls.group_id().as_slice());
         // A key is kept only once a frame opened with it, so frames with
         // made-up key ids cannot fill the cache.
         let media = match g.receive.get_mut(&(epoch, key_id)) {
@@ -1024,12 +1297,20 @@ impl Device {
                 media
             }
             None => {
+                // Not heard from in this run, or dropped from memory: the
+                // key store has the highest counter heard with this key
+                // before, if any, and nothing at or below it plays.
+                if let Some(last) = heard(conn, &group, epoch, key_id)?
+                    && counter <= last
+                {
+                    bail!("a frame that was already played");
+                }
                 let key = DecryptionKey::derive_from_mls(SFRAME, &BaseKey(base), mls_id)?;
                 let media = frame.decrypt(&key)?;
                 if g.receive.len() >= MAX_RECEIVE_KEYS {
-                    // Drop the oldest epoch's first key. Frames for it
-                    // after this are refused, not replayed: the key comes
-                    // back only with a newer counter than any seen.
+                    // Drop the oldest epoch's first key from memory. Its
+                    // highest counter stays in the key store, so its frames
+                    // after this are refused unless newer than any seen.
                     if let Some(oldest) = g.receive.keys().min().copied() {
                         g.receive.remove(&oldest);
                     }
@@ -1038,6 +1319,8 @@ impl Device {
                 media
             }
         };
+        // Kept before the frame is played, so a restart cannot play it again.
+        keep_heard(conn, &group, epoch, key_id, counter)?;
         // Who sent it, from its place in the group: only for this epoch,
         // as places are reused. Any member could claim another's place, so
         // this is a hint; signed notes say who is talking.

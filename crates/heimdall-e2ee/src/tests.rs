@@ -441,3 +441,131 @@ async fn replays_and_stale_group_info_are_refused() {
     assert!(!bo_member.verify(&room(), b"talk", &signature));
     assert!(!kim_member.verify("another room", b"talk", &signature));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replays_are_refused_after_a_restart_and_when_keys_are_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kim.db");
+    let (mut accounts, mut server) = (Accounts::default(), Server::default());
+    let mut bo = started(&mut accounts, &mut server, "bo@example.org").await;
+    let (first, second) = {
+        let mut kim = accounts.open(Some(&path), "kim@example.org").await;
+        join(&mut server, &mut kim);
+        server.catch_up(&mut bo);
+        let first = bo.encrypt(&room(), b"one").unwrap();
+        let second = bo.encrypt(&room(), b"two").unwrap();
+        assert_eq!(kim.decrypt(&room(), &first).unwrap().0, b"one");
+
+        // Keys dropped from memory to make room for others: frames heard
+        // with them still do not play again.
+        kim.groups.get_mut(&room()).unwrap().receive.clear();
+        assert!(kim.decrypt(&room(), &first).is_err(), "replayed");
+        (first, second)
+    };
+
+    // After a restart, the recorded frame is still refused, and the next
+    // one from the same run of Bo's app plays.
+    let mut kim = Device::open(Some(&path)).await.unwrap();
+    kim.bind("kim@example.org").await.unwrap();
+    assert!(
+        kim.decrypt(&room(), &first).is_err(),
+        "replayed after a restart"
+    );
+    assert_eq!(kim.decrypt(&room(), &second).unwrap().0, b"two");
+    assert!(kim.decrypt(&room(), &second).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_older_group_is_not_joined_again() {
+    let (mut accounts, mut server) = (Accounts::default(), Server::default());
+    let mut kim = started(&mut accounts, &mut server, "kim@example.org").await;
+    let mut bo = accounts.device("bo@example.org").await;
+    join(&mut server, &mut bo);
+    server.catch_up(&mut kim);
+    let (old_epoch, old_info) = (server.epoch.unwrap(), server.group_info.clone());
+    let mut sam = accounts.device("sam@example.org").await;
+    join(&mut server, &mut sam);
+    server.catch_up(&mut bo);
+    server.catch_up(&mut kim);
+
+    // Bo's copy goes bad. The server offers the GroupInfo of an epoch Bo
+    // has been past, sealed for that epoch: refused.
+    bo.forget(&room());
+    let err = bo.join(&lobby(), old_epoch, &old_info).unwrap_err();
+    assert!(err.to_string().contains("older"), "{err}");
+    join(&mut server, &mut bo);
+    server.catch_up(&mut kim);
+    hears(&mut kim, &mut bo);
+
+    // The room is started over (`heimdall-server channel reset`): a new
+    // group, at a lower epoch, is joined all the same...
+    let (left_epoch, left_info) = (server.epoch.unwrap(), server.group_info.clone());
+    let mut reset = Server::default();
+    let mut kim = accounts.device("kim@example.org").await;
+    assert!(reset.create(kim.create(&lobby()).unwrap()));
+    kim.accepted(&room(), 0).unwrap();
+    join(&mut reset, &mut bo);
+    reset.catch_up(&mut kim);
+    hears(&mut kim, &mut bo);
+    // ...and the group it left behind is not joined again.
+    bo.forget(&room());
+    let err = bo.join(&lobby(), left_epoch, &left_info).unwrap_err();
+    assert!(err.to_string().contains("started over"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commits_that_add_someone_are_refused() {
+    let (mut accounts, mut server) = (Accounts::default(), Server::default());
+    let mut kim = started(&mut accounts, &mut server, "kim@example.org").await;
+    let mut bo = accounts.device("bo@example.org").await;
+    let c = join(&mut server, &mut bo);
+    kim.apply(&lobby(), c.epoch, &c.commit).unwrap();
+
+    // Bo's device puts in a device of Eve's, which did not join by itself.
+    let mut eve = accounts.device("eve@example.org").await;
+    let (eve_signer, eve_credential) = eve.new_signer(&room()).unwrap();
+    let key_package = KeyPackage::builder()
+        .build(
+            CIPHERSUITE,
+            &Provider::new(&mut eve.conn, &eve.crypto),
+            &eve_signer,
+            eve_credential,
+        )
+        .unwrap()
+        .key_package()
+        .clone();
+    let adding = {
+        let Device {
+            groups,
+            conn,
+            crypto,
+            ..
+        } = &mut bo;
+        let g = Device::load(groups, conn, crypto, &room()).unwrap();
+        let signer = Device::signer(conn, &g.mls).unwrap();
+        let provider = Provider::new(conn, crypto);
+        let bundle = g
+            .mls
+            .commit_builder()
+            .propose_adds([key_package])
+            .load_psks(provider.storage())
+            .unwrap()
+            .build(provider.rand(), provider.crypto(), &signer, |_| true)
+            .unwrap()
+            .stage_commit(&provider)
+            .unwrap();
+        let (commit, _, _) = bundle.into_messages();
+        Commit {
+            epoch: g.mls.epoch().as_u64(),
+            commit: lobby().wrap(&commit.tls_serialize_detached().unwrap()),
+            group_info: Vec::new(),
+        }
+    };
+    server.commit(&adding).unwrap();
+    let err = kim
+        .apply(&lobby(), adding.epoch, &adding.commit)
+        .unwrap_err();
+    assert!(err.to_string().contains("never make"), "{err}");
+    assert_eq!(kim.epoch(&room()), Some(1), "not applied");
+    assert_eq!(kim.members(&room()).len(), 2);
+}
