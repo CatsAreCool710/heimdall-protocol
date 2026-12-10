@@ -597,6 +597,15 @@ pub enum ClientMessage {
         identity: IdentityInfo,
         #[serde(default)]
         replace: bool,
+        /// This device's certificate under the new keys, and the
+        /// account's device list signed with them. Kept together with the
+        /// keys, so nobody ever sees the new keys without the devices they
+        /// sign: a member who looked the account up in between would
+        /// otherwise find none of its devices listed and take them out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<DeviceCert>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_list: Option<SignedDeviceList>,
     },
     /// Publish this device's certificate, signed by the identity key.
     SetDevice { cert: DeviceCert },
@@ -989,10 +998,17 @@ impl std::fmt::Debug for ClientMessage {
                 .finish(),
             ClientMessage::PushUnsubscribe => f.write_str("PushUnsubscribe"),
             ClientMessage::Admin(request) => f.debug_tuple("Admin").field(request).finish(),
-            ClientMessage::SetIdentity { identity, replace } => f
+            ClientMessage::SetIdentity {
+                identity,
+                replace,
+                device,
+                device_list,
+            } => f
                 .debug_struct("SetIdentity")
                 .field("identity", identity)
                 .field("replace", replace)
+                .field("device", device)
+                .field("device_list", &device_list.is_some())
                 .finish(),
             ClientMessage::SetDevice { cert } => {
                 f.debug_struct("SetDevice").field("cert", cert).finish()
