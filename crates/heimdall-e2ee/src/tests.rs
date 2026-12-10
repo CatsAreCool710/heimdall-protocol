@@ -397,9 +397,12 @@ async fn audio_from_the_last_epoch_still_plays() {
 #[test]
 fn local_keys_open_only_their_own_audio() {
     let mut key = LocalKey::new().unwrap();
-    let frame = key.encrypt(b"echo").unwrap();
-    assert_eq!(key.decrypt(&frame).unwrap(), b"echo");
-    assert!(LocalKey::new().unwrap().decrypt(&frame).is_err());
+    let turn = new_turn();
+    let frame = key.encrypt(&turn, b"echo").unwrap();
+    assert_eq!(key.decrypt(&turn, &frame).unwrap(), b"echo");
+    assert!(LocalKey::new().unwrap().decrypt(&turn, &frame).is_err());
+    // An older recording does not open as this turn's.
+    assert!(key.decrypt(&new_turn(), &frame).is_err());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -417,6 +420,27 @@ async fn replays_and_stale_group_info_are_refused() {
     assert!(bo.decrypt(&room(), &frame).is_err(), "replayed");
     let next = kim.encrypt(&room(), b"again").unwrap();
     assert!(bo.decrypt(&room(), &next).is_ok());
+
+    // Audio opens only in the turn it was sealed for: a recording from an
+    // earlier turn, never heard here, does not pass for a new turn's.
+    let (old, new) = (new_turn(), new_turn());
+    let recorded = kim.encrypt_audio(&room(), &old, b"old turn").unwrap();
+    assert!(
+        bo.decrypt_audio(&room(), &new, &recorded).is_err(),
+        "other turn"
+    );
+    // Nor does audio pass for a note, or a note for audio.
+    assert!(bo.decrypt(&room(), &recorded).is_err(), "audio as a note");
+    let note = kim.encrypt(&room(), b"note").unwrap();
+    assert!(
+        bo.decrypt_audio(&room(), &new, &note).is_err(),
+        "note as audio"
+    );
+    // Failing to open used nothing up: the frame still plays in its turn.
+    assert_eq!(
+        bo.decrypt_audio(&room(), &old, &recorded).unwrap().0,
+        b"old turn"
+    );
 
     // The GroupInfo of epoch 0, offered as the current one, does not open.
     let mut sam = accounts.device("sam@example.org").await;

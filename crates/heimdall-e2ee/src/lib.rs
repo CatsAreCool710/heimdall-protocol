@@ -70,6 +70,29 @@ const SFRAME: sframe::CipherSuite = sframe::CipherSuite::AesGcm128Sha256;
 const SFRAME_KEY_LEN: usize = 16;
 const SFRAME_LABEL: &str = "SFrame 1.0 Base Key";
 
+/// How long a turn's id is, in bytes.
+pub const TURN_LEN: usize = 16;
+
+/// A turn's id: random, chosen by the talker and named in the signed note
+/// that starts the turn. Each audio frame is bound to it (as associated
+/// data, never sent), so a frame opens only in the turn it was recorded
+/// in: audio kept from an old turn cannot be passed off as part of a new
+/// one, even to a device that never heard it.
+pub type Turn = [u8; TURN_LEN];
+
+/// A new turn's id.
+pub fn new_turn() -> Turn {
+    rand::random()
+}
+
+/// What a sealed note is bound to, so it cannot be taken for audio.
+const NOTE_BINDING: &[u8] = b"heimdall note";
+
+/// What an audio frame is bound to: its kind and its turn.
+fn audio_binding(turn: &Turn) -> Vec<u8> {
+    [b"heimdall audio ".as_slice(), turn].concat()
+}
+
 /// How an SFrame key id is split (RFC 9605 section 5.2): the low 8 bits
 /// are the epoch, the next 16 the sender's place in the group, and the rest
 /// a number that is new every time the app starts, so a key is never used
@@ -1231,8 +1254,48 @@ impl Device {
         Ok(Applied::Removed)
     }
 
-    /// Seals one audio frame, or a note, for the room.
+    /// Seals a note for the room.
     pub fn encrypt(&mut self, room: &str, payload: &[u8]) -> anyhow::Result<Vec<u8>> {
+        self.seal_frame(room, NOTE_BINDING, payload)
+    }
+
+    /// Seals one audio frame of a turn for the room.
+    pub fn encrypt_audio(
+        &mut self,
+        room: &str,
+        turn: &Turn,
+        payload: &[u8],
+    ) -> anyhow::Result<Vec<u8>> {
+        self.seal_frame(room, &audio_binding(turn), payload)
+    }
+
+    /// Opens a note from the room. Also says which member's keys sealed
+    /// it, when that member is still in the group.
+    pub fn decrypt(
+        &mut self,
+        room: &str,
+        data: &[u8],
+    ) -> anyhow::Result<(Vec<u8>, Option<Member>)> {
+        self.open_frame(room, NOTE_BINDING, data)
+    }
+
+    /// Opens one audio frame of a turn from the room. A frame from any
+    /// other turn does not open.
+    pub fn decrypt_audio(
+        &mut self,
+        room: &str,
+        turn: &Turn,
+        data: &[u8],
+    ) -> anyhow::Result<(Vec<u8>, Option<Member>)> {
+        self.open_frame(room, &audio_binding(turn), data)
+    }
+
+    fn seal_frame(
+        &mut self,
+        room: &str,
+        binding: &[u8],
+        payload: &[u8],
+    ) -> anyhow::Result<Vec<u8>> {
         let session = self.session;
         let g = self.group(room).ok_or_else(|| anyhow!("not in the room"))?;
         if !g.ready() {
@@ -1253,15 +1316,16 @@ impl Device {
             ));
         }
         let (_, key) = g.send_key.as_ref().expect("just made");
-        let frame = MediaFrame::try_new(&mut g.counter, payload)?.encrypt(key)?;
-        Ok(frame.as_ref().to_vec())
+        let frame =
+            MediaFrame::try_with_meta_data(&mut g.counter, payload, binding)?.encrypt(key)?;
+        // The binding is not sent: the receiver supplies it.
+        Ok(frame.sframe_cipher_text().to_vec())
     }
 
-    /// Opens one audio frame, or a note, from the room. Also says which
-    /// member's keys sealed it, when that member is still in the group.
-    pub fn decrypt(
+    fn open_frame(
         &mut self,
         room: &str,
+        binding: &[u8],
         data: &[u8],
     ) -> anyhow::Result<(Vec<u8>, Option<Member>)> {
         let Device {
@@ -1271,7 +1335,7 @@ impl Device {
             ..
         } = self;
         let g = Self::load(groups, conn, crypto, room).ok_or_else(|| anyhow!("not in the room"))?;
-        let frame = EncryptedFrame::try_new(data)?;
+        let frame = EncryptedFrame::try_with_meta_data(data, binding)?;
         let key_id = frame.header().key_id();
         let mls_id = MlsKeyId::from_key_id(key_id, key_id_bits());
         let lsb = mls_id.epoch_lsb();
@@ -1353,18 +1417,24 @@ impl LocalKey {
         })
     }
 
-    pub fn encrypt(&mut self, payload: &[u8]) -> anyhow::Result<Vec<u8>> {
-        Ok(MediaFrame::try_new(&mut self.counter, payload)?
-            .encrypt(&self.encrypt)?
-            .as_ref()
-            .to_vec())
+    /// Seals one frame of a turn: it opens only with the same turn, so
+    /// the server cannot play back an older recording instead.
+    pub fn encrypt(&mut self, turn: &Turn, payload: &[u8]) -> anyhow::Result<Vec<u8>> {
+        Ok(
+            MediaFrame::try_with_meta_data(&mut self.counter, payload, audio_binding(turn))?
+                .encrypt(&self.encrypt)?
+                .sframe_cipher_text()
+                .to_vec(),
+        )
     }
 
-    pub fn decrypt(&self, data: &[u8]) -> anyhow::Result<Vec<u8>> {
-        Ok(EncryptedFrame::try_new(data)?
-            .decrypt(&self.decrypt)?
-            .payload()
-            .to_vec())
+    pub fn decrypt(&self, turn: &Turn, data: &[u8]) -> anyhow::Result<Vec<u8>> {
+        Ok(
+            EncryptedFrame::try_with_meta_data(data, audio_binding(turn))?
+                .decrypt(&self.decrypt)?
+                .payload()
+                .to_vec(),
+        )
     }
 }
 

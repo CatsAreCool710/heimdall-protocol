@@ -19,7 +19,9 @@ rest: accounts, devices, rooms and what the server can see.
   cannot read what came before.
 - **SFrame** (RFC 9605) seals each 20 ms Opus frame with AES-128-GCM, using
   a key per sender derived from the group's current epoch, as RFC 9605
-  section 5.2 describes for MLS.
+  section 5.2 describes for MLS. Each frame is bound to its turn (see
+  Turns), and notes are bound apart from audio, so neither passes for the
+  other.
 - Suite: `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`.
 - Opus runs at a constant bitrate, so every sealed frame is the same size
   and the sizes do not give away what is said (with variable bitrate they
@@ -100,15 +102,32 @@ not list makes the device look the account up again before deciding;
 until then the room stays quiet. Otherwise the app says encryption is still
 being set up.
 
+## Turns
+
+When someone starts talking, their app picks a turn id of 16 random bytes
+and puts it in the signed talk note that asks for the floor. Every audio
+frame of that turn is sealed with `"heimdall audio "` and the turn id as
+SFrame associated data (RFC 9605 section 4.4). The associated data is not
+sent: a listener takes the turn id from the note, and a frame sealed in
+any other turn fails to open. Notes are sealed with `"heimdall note"`
+instead. So audio recorded in one turn cannot be played as part of
+another, even to a device that never heard it, and the turn it belongs to
+was signed by the talker less than five minutes before. A listener also
+remembers the turn ids it has seen for those five minutes and ignores a
+note that comes again.
+
+Echo frames are bound the same way to a turn id that never leaves the
+device, so the server can only play back the turn just recorded.
+
 Replays are refused:
 
 - Audio: for each SFrame key, a device keeps the highest frame counter it
   has opened, in its key store, so the count survives a restart, and drops
   anything at or below it. Frames from the two epochs before the current
   one can still be opened, for audio that was on its way when the group
-  changed. A device that never heard a frame has no counter for its key,
-  so recorded audio from the current epoch could be played to a device
-  that was not listening when it was said (see Limits).
+  changed. A device that never heard a frame has no counter for its key;
+  for it, the turn binding is what keeps old audio out (see Turns and
+  Limits).
 - Talk notes are signed by the sending device and carry the time; a note
   more than five minutes off, or not signed by a member, is ignored.
 - The GroupInfo the server keeps is sealed together with its room and
@@ -229,11 +248,11 @@ them.
   database) can open all audio of the current epoch they recorded, and
   everything after until the group next changes. Forward secrecy and
   recovery come only with the next commit.
-- Recorded audio could be played again by the server to a device that did
-  not hear it the first time (it was offline, or joined later in the same
-  epoch): that device has no frame counter to compare with. Frames carry
-  no time or turn of their own yet; the app only plays audio within a turn
-  the server announced.
+- For five minutes after a turn starts, the server could play that whole
+  turn, note and audio as they were, to a device of the room that did not
+  hear it the first time (it was offline, or the device was just linked).
+  It cannot change or reorder what was said, mix it into another turn, or
+  play it later than that.
 - The server can always claim a room has no group, so that the next device
   makes a new one, as starting a channel over does. Devices then take out
   anyone who should not be there, as for any group.
