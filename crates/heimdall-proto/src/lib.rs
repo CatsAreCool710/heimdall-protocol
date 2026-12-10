@@ -1,6 +1,7 @@
 //! Heimdall wire protocol, version 1.
 //!
-//! Each device keeps one WebSocket connection to its server. It logs in
+//! Each device keeps one connection to its server: QUIC first, a WebSocket
+//! when UDP does not get through (see [Transports](#transports)). It logs in
 //! ([`ClientMessage::Login`]) and then carries everything: the account's
 //! encrypted vault, its inbox of sealed invitations, linking new devices,
 //! device certificates, admin requests, the Echo test contact, and
@@ -10,9 +11,25 @@
 //! rooms. The server knows whose connection it is, and so who is in which
 //! room; what is said stays end-to-end encrypted.
 //!
-//! Control messages are WebSocket *text* frames holding JSON, and audio goes
-//! in *binary* frames ([`AudioUp`], [`AudioDown`]), one 20 ms Opus frame
-//! sealed with SFrame (RFC 9605) in each.
+//! Control messages are JSON, and audio is binary ([`AudioUp`],
+//! [`AudioDown`]): one 20 ms Opus frame sealed with SFrame (RFC 9605) each.
+//!
+//! # Transports
+//!
+//! **QUIC** (RFC 9000), the first choice, on the UDP port the discovery
+//! document gives (`quic.port`, by default [`DEFAULT_PORT`]), ALPN
+//! [`QUIC_ALPN`]. The server's certificate is its own, self-signed; the
+//! discovery document, fetched over HTTPS, gives its SHA-256
+//! (`quic.cert_sha256`, hex) and clients accept exactly that certificate.
+//! The client opens one bidirectional stream and sends everything on it as
+//! frames: a 4-byte big-endian length, then a kind byte
+//! ([`FRAME_TEXT`] or [`FRAME_BINARY`]) and the message. Audio goes as QUIC
+//! datagrams (RFC 9221) instead, both ways, so a lost frame is skipped, not
+//! waited for; audio too large for a datagram goes on the stream. Datagrams
+//! may arrive before the stream message that starts their turn.
+//!
+//! **WebSocket**, the fallback, at the discovery document's `websocket`:
+//! JSON in text frames, audio in binary frames.
 //!
 //! See `docs/privacy.md` for the design.
 //!
@@ -52,8 +69,18 @@ use serde::{Deserialize, Serialize};
 /// Bumped whenever the wire format changes incompatibly.
 pub const PROTOCOL_VERSION: u32 = 1;
 
-/// Default TCP port for the server.
+/// Default port for the server: TCP for the WebSocket and web pages, UDP
+/// for QUIC.
 pub const DEFAULT_PORT: u16 = 7373;
+
+/// The ALPN protocol id of Heimdall over QUIC.
+pub const QUIC_ALPN: &[u8] = b"heimdall/1";
+/// A QUIC stream frame holding a JSON message.
+pub const FRAME_TEXT: u8 = 0;
+/// A QUIC stream frame holding audio.
+pub const FRAME_BINARY: u8 = 1;
+/// Largest QUIC stream frame: room for MLS GroupInfos of large channels.
+pub const MAX_FRAME: usize = 1024 * 1024;
 
 /// Opus is always coded at 48 kHz mono.
 pub const SAMPLE_RATE: u32 = 48_000;
