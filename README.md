@@ -25,8 +25,9 @@ Everyone has an address, `name@domain`, where the domain comes from the
 server's config file. The server does not have to run on that domain: users
 can be `kim@example.net` while the server lives on
 `heimdall.example.net`. Clients find it through
-`https://example.net/.well-known/heimdall`, which names the WebSocket to
-connect to, so users only type their address. Other servers will find each
+`https://example.net/.well-known/heimdall`, which names the server's QUIC
+port and certificate and its WebSocket fallback, so users only type their
+address. Other servers will find each
 other the same way once federation lands. Channel rules are signed with the
 channel's admin key and name people by full address, so any server can
 check them.

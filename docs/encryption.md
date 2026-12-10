@@ -7,7 +7,7 @@ to open it, and keeps the groups of devices in order without holding any key.
 The client side is in `crates/heimdall-e2ee`, the server side in
 `crates/heimdall-server/src/rooms.rs` in the heimdall-server repository,
 and the messages in
-`crates/heimdall-proto` (protocol version 6). `docs/privacy.md` covers the
+`crates/heimdall-proto` (protocol version 1, QUIC ALPN `heimdall/1`). `docs/privacy.md` covers the
 rest: accounts, devices, rooms and what the server can see.
 
 ## Pieces
@@ -30,9 +30,17 @@ rest: accounts, devices, rooms and what the server can see.
 There is one group per conversation, in the conversation's room (see
 `privacy.md`): a channel, or two contacts who added each other. The room
 key, which only members have, also seals every MLS message and GroupInfo the
-server keeps or passes on, so the server cannot read the group's
-contents or its member list (it does know which accounts have the room
-open; see `privacy.md`).
+server keeps or passes on. For a contact room, whose key is random, the
+server therefore cannot read the group's member list (it does know which
+accounts have the room open; see `privacy.md`). A public channel's room key
+comes from its name, so the server can work it out, open the sealed commits
+and GroupInfo, and read the member list from them: which devices of which
+accounts are in it. Audio stays sealed either way, since its keys come from
+the group's secrets, which no commit or GroupInfo gives away.
+
+Each group has an id of its own: the room id and 16 random bytes. A room
+that is started over gets a new group with a new id, which is how a device
+tells the new group from the old one.
 
 Every app install is a member in its own right, so someone on a computer
 and a phone is two members. A member's credential names its address and
@@ -76,10 +84,14 @@ one remembered for a contact, and, in a room for two contacts, it is one of
 the two. Whichever device notices first does this; the others' identical
 commits are turned away and they catch up.
 
-Before applying any commit, a device checks the certificate of the member
-who made it, and that it adds nobody (devices only ever add themselves). So
-a member cannot put in a device under someone else's name, and the server
-cannot put in one of its own: it does not have the identity key to sign it.
+Before applying any commit, a device checks it: the credential of the
+member who made it must carry a device certificate signed by the identity
+key it shows, a member's commit may only take members out, and a joining
+device's commit may only add that device itself. Nobody adds anyone else.
+A commit that fails is not applied; the device joins the group afresh and
+then takes out whoever should not be there. So a member cannot quietly put
+in a device under someone else's name, and the server cannot put in one of
+its own: it does not have an identity key the members would accept.
 
 Audio goes out, and incoming audio is played, only when the conversation's
 group is ready on this device and every member checks out against what the
@@ -91,23 +103,34 @@ being set up.
 Replays are refused:
 
 - Audio: for each SFrame key, a device keeps the highest frame counter it
-  has opened and drops anything at or below it.
+  has opened, in its key store, so the count survives a restart, and drops
+  anything at or below it. Frames from the two epochs before the current
+  one can still be opened, for audio that was on its way when the group
+  changed. A device that never heard a frame has no counter for its key,
+  so recorded audio from the current epoch could be played to a device
+  that was not listening when it was said (see Limits).
 - Talk notes are signed by the sending device and carry the time; a note
   more than five minutes off, or not signed by a member, is ignored.
 - The GroupInfo the server keeps is sealed together with its room and
-  epoch, so the server cannot hand back an older one.
+  epoch, so the server cannot pass an old one off under a newer epoch. It
+  could still offer an old one with its older epoch, so each device
+  remembers the highest epoch it has seen of each group, and which groups
+  a room left behind when it was started over, and refuses to join those.
 - Invitations carry a signed time. One older than the room already shared
   with that contact, or than the 30 days the inbox keeps notes, is ignored.
 - The saved lists carry a counter, and each device keeps its last copy. If
   the server hands back an older copy, or none, the device uses its own and
-  saves it again. Frames from the
-two epochs before the current one can still be opened, for audio that was
-on its way when the group changed.
+  saves it again.
 
 Keys are kept per account in a SQLite database in the app's data folder,
-through `openmls_sqlx_storage`. Each app start uses a new number in its
-SFrame key ids, so frame counters starting again never repeat a nonce under
-the same key. Logging out for good deletes the database.
+through `openmls_sqlx_storage`. The database itself is not encrypted: the
+account secret, the device key and the group secrets lie in it as they
+are, protected only by the operating system's file permissions (on Unix,
+its folder is readable by the user alone). Anyone who can read the file,
+from a backup or a stolen unlocked computer, holds the account. Each app
+start uses a new number in its SFrame key ids, so frame counters starting
+again never repeat a nonce under the same key. Logging out for good deletes
+the database.
 
 ## Devices and recovery
 
@@ -199,6 +222,21 @@ them.
   removal, which happens as soon as one is online.
 - A device that joins while someone is mid-turn may miss the start of that
   turn.
+- Within an epoch every frame is sealed with keys from the same group
+  secret, and devices do not yet update their own keys on a schedule. A
+  group whose members do not change, such as two contacts, can keep one
+  epoch for weeks, so someone who takes a device's keys (from its
+  database) can open all audio of the current epoch they recorded, and
+  everything after until the group next changes. Forward secrecy and
+  recovery come only with the next commit.
+- Recorded audio could be played again by the server to a device that did
+  not hear it the first time (it was offline, or joined later in the same
+  epoch): that device has no frame counter to compare with. Frames carry
+  no time or turn of their own yet; the app only plays audio within a turn
+  the server announced.
+- The server can always claim a room has no group, so that the next device
+  makes a new one, as starting a channel over does. Devices then take out
+  anyone who should not be there, as for any group.
 - A public channel is open to anyone who knows its name, the server's
   operator included: its room key comes from the name. Bans keep people
   out, but not the server itself.

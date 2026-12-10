@@ -34,7 +34,9 @@ detailed), never with keys, passwords or audio.
 
 ## One connection
 
-Each device keeps one WebSocket connection to the server, logged in. It
+Each device keeps one connection to the server, logged in: QUIC first, or
+a WebSocket when UDP does not get through. Either way the server sees the
+device's IP address while it is connected, as any server does. It
 carries the vault, the inbox, linking devices, device certificates, admin
 requests, the Echo test contact, and conversations: group changes,
 presence, talk and audio. Rooms open on it by proving the room's key (see
