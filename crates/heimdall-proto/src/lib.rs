@@ -128,6 +128,10 @@ pub struct ChannelInfo {
     pub name: String,
     /// Members of the channel who are online right now, including you.
     pub online: u32,
+    /// This device holds the channel's current admin key: it may kick,
+    /// ban and set the channel's rules.
+    #[serde(default)]
+    pub admin: bool,
 }
 
 /// A person in your contact list.
@@ -397,6 +401,11 @@ pub enum ServerMessage {
     Notice {
         message: String,
     },
+    /// This connection's server admin rights changed while it was logged
+    /// in (an admin gave or took them). Offer administration, or stop.
+    AdminChanged {
+        admin: bool,
+    },
     Error {
         message: String,
     },
@@ -591,6 +600,10 @@ impl std::fmt::Debug for ServerMessage {
             ServerMessage::Notice { message } => {
                 f.debug_struct("Notice").field("message", message).finish()
             }
+            ServerMessage::AdminChanged { admin } => f
+                .debug_struct("AdminChanged")
+                .field("admin", admin)
+                .finish(),
             ServerMessage::Error { message } => {
                 f.debug_struct("Error").field("message", message).finish()
             }
