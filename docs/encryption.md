@@ -17,11 +17,14 @@ rest: accounts, devices, rooms and what the server can see.
   joins, a device is taken out) is a *commit* that moves the group to a new
   *epoch* with fresh keys. Devices that left cannot follow, and new ones
   cannot read what came before.
-- **SFrame** (RFC 9605) seals each 20 ms Opus frame with AES-128-GCM, using
-  a key per sender derived from the group's current epoch, as RFC 9605
-  section 5.2 describes for MLS. Each frame is bound to its turn (see
-  Turns), and notes are bound apart from audio, so neither passes for the
-  other.
+- **SFrame** (RFC 9605) seals each 20 ms Opus frame with AES-128-GCM, as
+  RFC 9605 section 5.2 describes for MLS: a base key is exported from the
+  group's current epoch, and each frame's key is derived from it and the
+  frame's key id (section 4.4.2). The key id names the epoch, the sender's
+  place in the group and a context the sender picks, so every sender has
+  keys of its own. Audio and notes have keys and frame counters of their
+  own, and each frame is bound to its turn (see Turns), so neither passes
+  for the other.
 - Suite: `MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519`.
 - Opus runs at a constant bitrate, so every sealed frame is the same size
   and the sizes do not give away what is said (with variable bitrate they
@@ -78,6 +81,16 @@ fetches the group:
 - Otherwise (new device, or too far behind): it joins with an *external
   commit* from the GroupInfo.
 
+A group it made or joined counts only once the server says it took it.
+Until then, the group the room had before is kept: if the server turns
+the new one away, or the app stops before the answer comes (the next
+start drops the unanswered group), the device carries on with the old
+one. Only when the server takes a new group is the old one left behind
+for good. Before joining, the device checks the GroupInfo (sealed with the
+room key for the epoch the server names, an epoch and group it has not
+been past, and at least one member whose certificate checks out), so a
+GroupInfo that fails changes nothing.
+
 Once current, it checks every member and takes out any that should not be
 there, including an old place of its own from before it last joined. A
 member stays if its certificate was signed by the identity key its account
@@ -121,20 +134,30 @@ device, so the server can only play back the turn just recorded.
 
 Replays are refused:
 
-- Audio: for each SFrame key, a device keeps the highest frame counter it
-  has opened, in its key store, so the count survives a restart, and drops
-  anything at or below it. Frames from the two epochs before the current
-  one can still be opened, for audio that was on its way when the group
-  changed. A device that never heard a frame has no counter for its key;
-  for it, the turn binding is what keeps old audio out (see Turns and
-  Limits).
+- Audio and notes: for each SFrame key, a device keeps which of the last
+  128 frame counters it has opened, as SRTP does, so frames that come out
+  of order (datagrams do) still play, once each; anything further back is
+  dropped. The highest counter is also kept in the key store, so it
+  survives a restart; after one, or once a key is dropped from memory,
+  only counters above it open. A replayed or too late frame is told apart
+  from one that does not open, so the app drops it quietly. Frames from the
+  two epochs before the current one can still be opened, for audio that
+  was on its way when the group changed, and the device still knows who
+  was where in those epochs, so it can tell whose they are. A device that
+  never heard a frame has no counter for its key; for it, the turn binding
+  is what keeps old audio out (see Turns and Limits).
+- The counter is sealed with each frame, and a sender counts its audio
+  frames one by one, so listeners put audio in order and notice lost
+  frames by it, not by the server's frame number, which the server could
+  change.
 - Talk notes are signed by the sending device and carry the time; a note
   more than five minutes off, or not signed by a member, is ignored.
 - The GroupInfo the server keeps is sealed together with its room and
   epoch, so the server cannot pass an old one off under a newer epoch. It
   could still offer an old one with its older epoch, so each device
-  remembers the highest epoch it has seen of each group, and which groups
-  a room left behind when it was started over, and refuses to join those.
+  remembers the highest epoch it has seen of each group (raised with every
+  change it applies), and which groups a room left behind when it was
+  started over, and refuses to join those.
 - Invitations carry a signed time. One older than the room already shared
   with that contact, or than the 30 days the inbox keeps notes, is ignored.
 - The saved lists carry a counter, and each device keeps its last copy. If
@@ -147,9 +170,19 @@ account secret, the device key and the group secrets lie in it as they
 are, protected only by the operating system's file permissions (on Unix,
 its folder is readable by the user alone). Anyone who can read the file,
 from a backup or a stolen unlocked computer, holds the account. Each app
-start uses a new number in its SFrame key ids, so frame counters starting
-again never repeat a nonce under the same key. Logging out for good deletes
-the database.
+start fills its SFrame key ids' context with 39 fresh random bits from the
+operating system (the 40th tells audio from notes), so frame counters
+starting again never repeat a nonce under the same key, even if the
+database was restored from a backup or lost its last writes in a power
+cut: two starts pick the same with odds of 2^-39. Only one app opens a
+database at a time (SQLite's exclusive locking); a second is told the
+account is open in another Heimdall app. Deleted secrets (the account
+secret, groups that are left, old epochs' secrets) are overwritten with
+zeros in the database (`secure_delete`), and the write-ahead log, which
+still holds earlier copies, is written back and emptied right after, so
+forward secrecy is not undone by what lingers in the files. Copies the
+file system or the disk keeps elsewhere are out of reach. Logging out for
+good deletes the database.
 
 ## Devices and recovery
 
@@ -170,7 +203,8 @@ A device that has the account secret can:
 Starting over (new keys, empty lists) is only for when none of these is
 possible.
 
-Account and room keys are wiped from memory when no longer used.
+Account and room keys, the keys derived from them, the linking key and the
+audio base keys are wiped from memory when no longer used.
 
 ## Channels
 
