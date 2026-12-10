@@ -276,10 +276,36 @@ given it can join. Its creator's device makes the key and an admin key,
 and tells the server only the room id and the admin key: the server keeps
 it as a channel (its rules, bans and admin key chain) without its name,
 and lists it nowhere. Members invite others with a sealed inbox
-invitation carrying the key and the channel's name, signed; an app takes
-one only from a contact it added. Anyone holding the key can invite, as
-they could pass it on anyway. The rules say the channel is invite-only
+invitation carrying the key and the channel's name, signed, or share a
+link (`heimdall://channel/DOMAIN/NAME#KEY`, the key in the fragment).
+Anyone holding the key can invite, as they could pass it on anyway. An
+invitation never adds a channel by itself: it waits for the user to join
+or decline it, unless they chose to join those from contacts they
+verified at once. The rules say whether the channel is invite-only
 (`Policy.private`), and the server refuses rules that change that.
+
+### Moving a channel to a new key
+
+A key handed around cannot be taken back, so a channel moves instead: to
+shut out someone banned from an invite-only channel (who still holds its
+key, perhaps as a link, and could come back on another account), or to
+make a channel invite-only or public. An admin's device waits until the
+group no longer holds anyone the rules shut out, then makes a new room
+key (for going public, the one the name gives) and a `MoveNote`: the new
+key and room, signed by the channel's admin key. It seals the note with
+the old room's text key of the current epoch, so only the members of the
+group at that moment can read it, and asks the server to move the
+channel (`MoveChannel`), with rules signed for the new room.
+
+The server moves the channel's admin key, rules and bans to the new room
+and starts its admin key chain over from the current key (members have
+pinned it already). It keeps the old room for 90 days only to hand out
+the note and the commits leading to it, and refuses anything else there.
+Members check the note's signature against the admin key they pinned,
+follow it, and carry their own history over. Anyone else who opens the
+old room, with an old invitation, an old link or the banned person's
+key on a new account, gets a note they cannot open. Stored history on the
+server stays behind and goes.
 
 ### Welcome messages
 
@@ -394,8 +420,6 @@ them.
 ## Possible next steps
 
 - Announcing a contact's new devices, not only new keys.
-- Banning in invite-only channels by changing the room key, so a banned
-  member's copy of it stops working even if the server would let them in.
 - Periodic key updates from each device, for post-compromise security
   without membership changes.
 - MIMI, for conversations across servers: it builds on these same MLS

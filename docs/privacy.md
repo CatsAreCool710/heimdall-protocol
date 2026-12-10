@@ -164,6 +164,8 @@ the account's devices, since the inbox is the account's own.
 - Public channels' names, admin keys and rules, and who is in them.
 - That an invite-only channel exists, its admin key and rules, and who is
   in it while connected, but not its name. Invitations to it are sealed.
+  When a channel moves to a new key, the server knows which room it came
+  from and went to, so it can tell the two are the same channel.
 - When a conversation's stored messages and turns were sent and how big
   they are, for as long as they are kept. Live, as with talk, it sees who
   sends a message or a nudge to which room.
