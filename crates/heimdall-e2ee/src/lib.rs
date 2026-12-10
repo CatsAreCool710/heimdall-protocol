@@ -1826,12 +1826,15 @@ impl Device {
             })
     }
 
-    /// Opens the talk note of a stored turn, recorded in `epoch`.
+    /// Opens the talk note of a stored turn. `epoch` is the group's epoch
+    /// when the turn started, as the server knew it: the talker may still
+    /// have been an epoch or so behind, which the frame's key id tells.
     pub fn open_stored_note(&mut self, room: &str, epoch: u64, data: &[u8]) -> Option<Opened> {
         self.open_stored(room, epoch, Kind::Note, NOTE_BINDING, data)
     }
 
-    /// Opens one frame of a stored turn, recorded in `epoch`. As live
+    /// Opens one frame of a stored turn, recorded around `epoch` (see
+    /// [`Device::open_stored_note`]). As live
     /// audio, it opens only for its own turn; unlike live audio, frames may
     /// be opened again (the turn played twice).
     pub fn open_stored_audio(
@@ -1852,6 +1855,12 @@ impl Device {
         binding: &[u8],
         data: &[u8],
     ) -> Option<Opened> {
+        // The epoch the frame's key id names: the latest at or before the
+        // one given with the same lowest byte.
+        let frame = EncryptedFrame::try_with_meta_data(data, binding).ok()?;
+        let key_id = frame.header().key_id();
+        let lsb = MlsKeyId::from_key_id(key_id, key_id_bits()).epoch_lsb();
+        let epoch = epoch.checked_sub(u64::from((epoch as u8).wrapping_sub(lsb as u8)))?;
         let pick = |text: &[u8], voice: &[u8]| -> Zeroizing<Vec<u8>> {
             Zeroizing::new(match kind {
                 Kind::Text => text.to_vec(),

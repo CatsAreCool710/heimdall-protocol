@@ -279,6 +279,11 @@ pub struct TurnInfo {
     pub millis: u32,
     /// Its size in bytes, to judge the download.
     pub size: u32,
+    /// The group epoch when it started, to find its keys.
+    pub epoch: u64,
+    /// Its sealed talk note: who talked, signed, and when by their clock.
+    #[serde(with = "serde_with::As::<crate::B64>")]
+    pub note: Vec<u8>,
 }
 
 /// What a push notification says. Sent encrypted to the device (RFC 8291),

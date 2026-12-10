@@ -874,7 +874,9 @@ async fn stored_history_opens_after_the_group_moves_on_and_a_restart() {
             .is_none()
     );
     assert!(kim.open_stored_note(&room(), 1, &frame).is_none());
-    assert!(kim.open_stored_audio(&room(), 2, &turn, &frame).is_none());
+    // The server's epoch may be ahead of the talker's: the key id tells.
+    assert!(kim.open_stored_audio(&room(), 2, &turn, &frame).is_some());
+    assert!(kim.open_stored_audio(&room(), 0, &turn, &frame).is_none());
     // A note cannot pass for a text message, nor the other way round.
     let mut forged = 1u64.to_be_bytes().to_vec();
     forged.extend_from_slice(&note);
