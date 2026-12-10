@@ -26,7 +26,9 @@
 //! ([`FRAME_TEXT`] or [`FRAME_BINARY`]) and the message. Audio goes as QUIC
 //! datagrams (RFC 9221) instead, both ways, so a lost frame is skipped, not
 //! waited for; audio too large for a datagram goes on the stream. Datagrams
-//! may arrive before the stream message that starts their turn.
+//! may arrive before the stream message that starts their turn, so keep
+//! them a moment. A sender holds a stream message until 60 ms after its last
+//! datagram, so the message ending a turn does not overtake its audio.
 //!
 //! **WebSocket**, the fallback, at the discovery document's `websocket`:
 //! JSON in text frames, audio in binary frames.
