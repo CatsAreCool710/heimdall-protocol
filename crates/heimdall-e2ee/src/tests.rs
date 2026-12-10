@@ -843,6 +843,18 @@ async fn stored_history_opens_after_the_group_moves_on_and_a_restart() {
     let opened = kim.open_text(&room(), &text).unwrap();
     assert_eq!(opened.payload, b"on my way");
     assert_eq!(opened.sender.unwrap().address, "bo@example.org");
+    // A channel's welcome is sealed apart: it opens only as a welcome, in
+    // its own epoch.
+    let (epoch, welcome) = bo.seal_welcome(&room(), b"be kind").unwrap();
+    assert_eq!(epoch, 1);
+    assert_eq!(
+        kim.open_welcome(&room(), 1, &welcome).as_deref(),
+        Some(b"be kind".as_slice())
+    );
+    assert!(kim.open_welcome(&room(), 2, &welcome).is_none());
+    let mut as_text = 1u64.to_be_bytes().to_vec();
+    as_text.extend_from_slice(&welcome);
+    assert!(kim.open_text(&room(), &as_text).is_err());
 
     // Five more epochs: more than live audio keeps.
     new_epochs(&mut accounts, &mut server, 5).await;

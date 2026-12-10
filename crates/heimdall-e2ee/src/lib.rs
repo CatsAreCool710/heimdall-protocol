@@ -96,6 +96,8 @@ const NOTE_BINDING: &[u8] = b"heimdall note";
 
 /// What a sealed text message is bound to.
 const TEXT_BINDING: &[u8] = b"heimdall text";
+/// What a channel's sealed welcome message is bound to.
+const WELCOME_BINDING: &[u8] = b"heimdall welcome";
 
 /// The label text keys are exported from each epoch with. Text has keys of
 /// its own, apart from audio and notes, so they can be kept for as long as
@@ -1874,6 +1876,23 @@ impl Device {
                     "a message from an epoch whose keys this device does not have, or tampered with"
                 )
             })
+    }
+
+    /// Seals a channel's welcome message ([`heimdall_proto::WelcomeNote`])
+    /// with the room's current text key. Returns the epoch it is sealed in
+    /// and the sealed bytes.
+    pub fn seal_welcome(&mut self, room: &str, payload: &[u8]) -> anyhow::Result<(u64, Vec<u8>)> {
+        let epoch = self.epoch(room).ok_or_else(|| anyhow!("not in the room"))?;
+        let sealed = self.seal_frame(room, Kind::Text, WELCOME_BINDING, payload)?;
+        Ok((epoch, sealed))
+    }
+
+    /// Opens a welcome message sealed in `epoch`, with keys in memory or
+    /// kept for history. The caller checks it against the hash in the
+    /// channel's signed rules.
+    pub fn open_welcome(&mut self, room: &str, epoch: u64, data: &[u8]) -> Option<Vec<u8>> {
+        self.open_kept(room, epoch, Kind::Text, WELCOME_BINDING, data, true)
+            .map(|o| o.payload)
     }
 
     /// Opens the talk note of a stored turn. `epoch` is the group's epoch

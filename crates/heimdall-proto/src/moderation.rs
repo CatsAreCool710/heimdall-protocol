@@ -60,12 +60,22 @@ pub struct Policy {
     /// limits; `None` for the server's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<crate::Retention>,
-    /// The channel's welcome message: what it is for, its rules. Members
-    /// hear it when they join and when it changes. Signed with the rest,
-    /// so members know an admin wrote it; like the rules, it is not secret
-    /// (anyone may join a public channel and read it).
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub welcome: String,
+    /// The SHA-256 of the channel's welcome message as sealed for members
+    /// ([`crate::WelcomeNote`]), if it has one. The message itself is
+    /// sealed with the channel's keys and kept by the server
+    /// ([`crate::RoomRequest::SetWelcome`]); this pins which one an admin
+    /// wrote, so the server cannot hand back another or an older one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "serde_with::As::<Option<crate::B64>>"
+    )]
+    pub welcome: Option<Vec<u8>>,
+    /// Invite-only: the channel's key is random, not made from its name,
+    /// so only those invited can join, and the server does not know its
+    /// name. Set when the channel is made, never changed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub private: bool,
 }
 
 impl Policy {

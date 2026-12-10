@@ -268,8 +268,22 @@ pub const MAX_HISTORY_BYTES: usize = 512 * 1024;
 /// use. Frames past it are relayed live but not kept.
 pub const MAX_STORED_TURN: usize = 640 * 1024;
 
-/// Longest welcome message in a channel's rules, in characters.
+/// Longest channel welcome message, in characters.
 pub const MAX_WELCOME_CHARS: usize = 2000;
+
+/// Largest sealed welcome message the server keeps, in bytes.
+pub const MAX_SEALED_WELCOME: usize = 12 * 1024;
+
+/// A channel's welcome message, as its admins wrote it: sealed with the
+/// channel's keys for members ([`RoomRequest::SetWelcome`]), and pinned by
+/// the SHA-256 of its JSON in the channel's signed rules. The nonce keeps
+/// a short message from being guessed from its hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WelcomeNote {
+    pub text: String,
+    #[serde(with = "serde_with::As::<B64>")]
+    pub nonce: Vec<u8>,
+}
 
 /// Largest sealed text message, in bytes: the text, its padding, the
 /// signature and the sealing.
@@ -822,6 +836,33 @@ pub enum RoomRequest {
         )]
         admin_key: Option<Vec<u8>>,
     },
+    /// Make `room` an invite-only channel with `admin_key`: a room not
+    /// made yet, whose key is random. The server keeps it as a channel
+    /// (its admin key, rules and bans) but never knows its name, and lists
+    /// it nowhere. Answered with `PrivateChannel`.
+    PrivateChannelCreate {
+        room: String,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        admin_key: Vec<u8>,
+    },
+    /// Keep a channel's welcome message, sealed with the room's keys of
+    /// `epoch`, the room's current one. The server keeps one per room: it
+    /// takes a copy for a newer epoch from any member (members seal it
+    /// again as the group changes), and a new message in the same epoch
+    /// only with `admin`, signed with the channel's admin key (action
+    /// `welcome`). Sent on to the room as [`RoomEvent::Welcome`].
+    SetWelcome {
+        room: String,
+        epoch: u64,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        data: Vec<u8>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
+        admin: Option<Vec<u8>>,
+    },
     /// Leave a sealed note in an account's inbox.
     Deliver {
         to: String,
@@ -1212,6 +1253,18 @@ pub enum RoomEvent {
     TurnStored {
         room: String,
         turn: TurnInfo,
+    },
+    /// Answer to `PrivateChannelCreate`: the invite-only channel is made.
+    PrivateChannel {
+        room: String,
+    },
+    /// A channel's welcome message, sealed with the room's keys of `epoch`:
+    /// after `Opened`, and whenever a new copy is kept.
+    Welcome {
+        room: String,
+        epoch: u64,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        data: Vec<u8>,
     },
     /// A stored message or turn was deleted from the server. Devices stop
     /// offering to fetch it, but keep their own copy unless its sender or

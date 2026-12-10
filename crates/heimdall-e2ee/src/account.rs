@@ -185,6 +185,7 @@ impl AccountSecret {
         their_keys: &IdentityInfo,
         room_key: &[u8; 32],
         admin: Option<(&str, &[u8; 32])>,
+        channel: Option<&str>,
     ) -> anyhow::Result<Vec<u8>> {
         if !their_keys.verify() {
             bail!("{to}'s published keys do not check out");
@@ -201,6 +202,7 @@ impl AccountSecret {
                 time,
                 room_key,
                 admin.map(|(c, k)| (c, k.as_slice())),
+                channel,
             ))
             .to_bytes()
             .to_vec();
@@ -210,6 +212,7 @@ impl AccountSecret {
             time,
             identity: self.identity_info(),
             room_key: to_b64(room_key),
+            channel: channel.map(str::to_string),
             admin: admin.map(|(channel, key)| AdminGrant {
                 channel: channel.to_string(),
                 key: to_b64(key),
@@ -260,6 +263,7 @@ impl AccountSecret {
                         .as_ref()
                         .zip(admin_key.as_ref())
                         .map(|(g, k)| (g.channel.as_str(), k.as_slice())),
+                    invite.channel.as_deref(),
                 ),
                 &signature,
             )
@@ -283,6 +287,11 @@ pub struct Invite {
     /// The sender's published keys, as they say.
     pub identity: IdentityInfo,
     room_key: String,
+    /// For an invite-only channel: its name. The room key is then the
+    /// channel's; otherwise it is a contact conversation's, or with
+    /// `admin` a public channel's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
     /// For a channel: its admin key, making the reader an admin of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub admin: Option<AdminGrant>,
@@ -296,9 +305,10 @@ impl Invite {
         time: u64,
         room_key: &[u8],
         admin: Option<(&str, &[u8])>,
+        channel: Option<&str>,
     ) -> Vec<u8> {
         let mut message = [
-            b"heimdall invite v2\0".as_slice(),
+            b"heimdall invite v3\0".as_slice(),
             from.to_lowercase().as_bytes(),
             b"\0",
             to.to_lowercase().as_bytes(),
@@ -312,6 +322,10 @@ impl Invite {
             message.extend_from_slice(heimdall_proto::name_key(channel).as_bytes());
             message.extend_from_slice(b"\0");
             message.extend_from_slice(key);
+        }
+        if let Some(channel) = channel {
+            message.extend_from_slice(b"\0channel\0");
+            message.extend_from_slice(channel.as_bytes());
         }
         message
     }
@@ -334,6 +348,7 @@ impl std::fmt::Debug for Invite {
             .field("time", &self.time)
             .field("identity", &self.identity)
             .field("admin", &self.admin)
+            .field("channel", &self.channel)
             .finish_non_exhaustive()
     }
 }
@@ -479,7 +494,14 @@ mod tests {
         let sam = AccountSecret::generate();
         let room = random32();
         let sealed = kim
-            .invite("kim@a.org", "sam@a.org", &sam.identity_info(), &room, None)
+            .invite(
+                "kim@a.org",
+                "sam@a.org",
+                &sam.identity_info(),
+                &room,
+                None,
+                None,
+            )
             .unwrap();
         let invite = sam.open_invite("sam@a.org", &sealed).unwrap();
         assert_eq!(invite.from, "kim@a.org");
@@ -498,11 +520,28 @@ mod tests {
                 &sam.identity_info(),
                 &room,
                 Some(("Lobby", &admin)),
+                None,
             )
             .unwrap();
         let invite = sam.open_invite("sam@a.org", &sealed).unwrap();
         assert_eq!(invite.admin.as_ref().unwrap().channel, "Lobby");
         assert_eq!(invite.admin_key(), Some(admin));
+
+        // An invitation to an invite-only channel names it, signed: the
+        // name cannot be changed on the way.
+        let sealed = kim
+            .invite(
+                "kim@a.org",
+                "sam@a.org",
+                &sam.identity_info(),
+                &room,
+                None,
+                Some("Book club"),
+            )
+            .unwrap();
+        let invite = sam.open_invite("sam@a.org", &sealed).unwrap();
+        assert_eq!(invite.channel.as_deref(), Some("Book club"));
+        assert_eq!(invite.room_key(), Some(room));
     }
 
     #[test]
@@ -520,6 +559,7 @@ mod tests {
                 time,
                 &room,
                 None,
+                None,
             ))
             .to_bytes();
         let invite = Invite {
@@ -528,6 +568,7 @@ mod tests {
             time,
             identity: kim.identity_info(),
             room_key: to_b64(&room),
+            channel: None,
             admin: Some(AdminGrant {
                 channel: "Lobby".into(),
                 key: "not a key".into(),
