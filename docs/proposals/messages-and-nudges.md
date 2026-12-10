@@ -1,7 +1,7 @@
 # Proposal: text messages, missed voice, nudges and announcements
 
-Status: proposal, not built. Heimdall is unreleased, so this stays
-protocol version 1.
+Status: built, in a first version (see "As built" at the end). Heimdall
+is unreleased, so this stays protocol version 1.
 
 ## What it adds
 
@@ -526,3 +526,38 @@ padding of text to 256-byte steps, and the sweeps (a timer and a delete).
   and channel welcome messages.
 
 No questions are open.
+
+## As built
+
+What changed from the proposal above, and what is not done yet.
+
+Changed:
+
+- **Nudges** are their own room request (`RoomRequest::Nudge`), not a
+  posted note, so the server can check a channel nudge's admin signature
+  and its one-a-minute limit without reading it.
+- **Deleting your own message** is proved with a token only the sending
+  device can make: the server keeps its hash, not who sent the message
+  (see "Messages, nudges and stored history" in `docs/encryption.md`). So
+  another device of the same account cannot delete it for everyone; it
+  can still delete it from itself.
+- **A channel's welcome message** is part of its signed rules
+  (`Policy.welcome`), which the server can read, like the rest of the
+  rules. Don't put secrets in it. Channel info reads it out.
+- **Each person's "keep" setting** only limits what that person is given
+  of stored history. The conversation's own setting decides what is stored.
+- **Contact conversations' settings**: each person's choice is stored with
+  their account and the room, so it links them to it (see the privacy
+  page). The shorter of the two counts.
+
+Not done yet:
+
+- Replies (`reply_to`): messages can be answered, but the answer does not
+  point at the one it answers.
+- Per-conversation mute and "read aloud" switches; for now Options, "Read
+  messages out" is for every conversation, and solo narrows it.
+- Setting the device's own history limits in the apps (the defaults are
+  10,000 messages and 1,000 turns per conversation, and 200 MB in all).
+- The welcome message is not said to someone when they first join; it is
+  in Channel info.
+- Federation: stored history is per server; servers do not exchange it yet.

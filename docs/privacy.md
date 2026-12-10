@@ -20,9 +20,14 @@ talk. This page says what the server keeps and sees, and why.
 | In memory only, while connected: which accounts have which rooms open | To pass conversations on, and keep banned accounts out of channels. Never stored or logged; gone when they disconnect. |
 | Rooms: an id, an encrypted MLS group, its encrypted commits, whether it can be closed | A conversation. Stored without its members' names. |
 | Room watches: a random name and a push endpoint | To wake a phone when someone talks. Stored without the account. |
+| Stored history: each room's sealed messages and recorded turns, with when, how long, how big, the epoch, and the hash of a deletion token | So devices that were away can catch up. The server cannot open them and does not store who sent them. Kept only as long as the server's, the conversation's and (for contacts) both people's settings allow, then deleted. |
+| How long each person wants contact conversations kept, if they chose: the account, the room and the setting | The shorter of the two people's choices counts. Only stored for someone who changed it, and it links them to that room. |
+| Each account's own history setting, and the last announcement it was shown | What it is given of stored history, and announcements not shown yet. |
+| Announcements and the message of the day | From the server's admins to everyone, kept a week by default. |
 
 It does not store contact lists, channel memberships, who created what,
-or anything about talk: your lists live in your sealed vault. But while you
+or who said what: your lists live in your sealed vault, and stored history
+does not name its senders. But while you
 are connected it knows which rooms you have open, and so who you talk with.
 Logs hold logins and errors, never conversations.
 By default (`[logging] addresses = "failures"`) a client's IP address is
@@ -157,6 +162,9 @@ the account's devices, since the inbox is the account's own.
   and when and for how long someone talks. Who leaves an invitation for
   whom.
 - Public channels' names, admin keys and rules, and who is in them.
+- When a conversation's stored messages and turns were sent and how big
+  they are, for as long as they are kept. Live, as with talk, it sees who
+  sends a message or a nudge to which room.
 - Not what anyone says, their lists, their status, or their keys: those are
   sealed on the devices. A server that could read the vault or the audio
   would need the account's own devices to give their keys away.

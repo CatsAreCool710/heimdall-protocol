@@ -184,6 +184,46 @@ forward secrecy is not undone by what lingers in the files. Copies the
 file system or the disk keeps elsewhere are out of reach. Logging out for
 good deletes the database.
 
+## Messages, nudges and stored history
+
+A text message is a note like the talk note: signed by the sending device,
+stamped with the time and padded to a multiple of 256 bytes, so the server
+learns only a rough length. It carries a random id (a UUID, version 7), so
+a copy that comes twice is kept once. It is sealed with keys of its own:
+each epoch's text key is an MLS exporter secret with the label
+`"heimdall text v1"`, apart from the audio one, and its frames are bound
+to `"heimdall text"`. The epoch number goes in front of the sealed frame,
+so a device can find the key for a message sent epochs ago. A nudge is a
+note sealed with the audio key, like presence, and never stored.
+
+The server may store messages and the turns it relays, still sealed, for
+members who were away (see the privacy page for how long). To open them
+later, each device keeps every epoch's text and audio keys, with who was
+in the group then, in its key store after the group has moved on: text
+keys as long as the server keeps text, audio keys as long as it keeps
+voice, at most what the server said at login. Past that they are deleted
+(and overwritten, as other old secrets are), so forward secrecy returns
+once the history is gone. Stored frames are opened without the replay
+check, since playing a turn twice is the point, but a stored turn's audio
+still opens only with the turn id from its signed note, and only frames
+sealed by the member that note names are played. The server notes the
+epoch when a turn starts; the frames' key ids say which epoch they were
+actually sealed in, if the talker was an epoch behind.
+
+The server does not store who sent a stored message or turn. The sending
+device gives it the SHA-256 of a deletion token instead: an HMAC of the
+room and the message's or turn's id, under a key only that device holds.
+Handing over the token deletes the item for everyone; a channel's admins
+can delete any item with a signature from the channel's admin key.
+
+Each device also keeps its own history of what it heard, sent or caught
+up on, in an SQLite file next to its key store. Who sent each item and
+what it says are sealed (XChaCha20-Poly1305) with a key of the device's
+own, kept in the key store, never with a room's keys; when, how long and
+whether it was heard are not, so it can be listed and pruned. A room's
+keys can then go on time while the device's history stays readable, on
+that device only. Logging out for good deletes it with the keys.
+
 ## Devices and recovery
 
 A device that has the account secret can:
