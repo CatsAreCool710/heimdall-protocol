@@ -200,8 +200,9 @@ pub struct InboxItem {
     pub data: Vec<u8>,
 }
 
-/// Messages a client sends on its connection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Messages a client sends on its connection. Its `Debug` leaves out
+/// passwords, tokens and other secrets, so logging one gives none away.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ClientMessage {
     /// Log in with a password. This or `TokenLogin` must be the first
@@ -297,8 +298,9 @@ pub enum ClientMessage {
     Room { request: RoomRequest },
 }
 
-/// Messages the server sends on a connection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Messages the server sends on a connection. Its `Debug` leaves out the
+/// device token and sealed secrets, so logging one gives none away.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMessage {
     /// Reply to a successful login. `name` is the account name as stored,
@@ -411,6 +413,202 @@ pub enum ServerMessage {
     },
 }
 
+/// Stands in for a secret in `Debug` output.
+struct Redacted;
+
+impl std::fmt::Debug for Redacted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+/// `Some(<redacted>)` or `None`, for an optional secret.
+fn redacted<T>(value: &Option<T>) -> Option<Redacted> {
+    value.as_ref().map(|_| Redacted)
+}
+
+impl std::fmt::Debug for ClientMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ClientMessage::Login {
+                username,
+                password: _,
+                protocol,
+                device,
+                key_device,
+            } => f
+                .debug_struct("Login")
+                .field("username", username)
+                .field("password", &Redacted)
+                .field("protocol", protocol)
+                .field("device", device)
+                .field("key_device", key_device)
+                .finish(),
+            ClientMessage::TokenLogin {
+                token: _,
+                protocol,
+                device,
+                key_device,
+            } => f
+                .debug_struct("TokenLogin")
+                .field("token", &Redacted)
+                .field("protocol", protocol)
+                .field("device", device)
+                .field("key_device", key_device)
+                .finish(),
+            ClientMessage::ForgetDevice => f.write_str("ForgetDevice"),
+            ClientMessage::PushSubscribe {
+                endpoint,
+                p256dh,
+                auth: _,
+            } => f
+                .debug_struct("PushSubscribe")
+                .field("endpoint", endpoint)
+                .field("p256dh", p256dh)
+                .field("auth", &Redacted)
+                .finish(),
+            ClientMessage::PushUnsubscribe => f.write_str("PushUnsubscribe"),
+            ClientMessage::Admin(request) => f.debug_tuple("Admin").field(request).finish(),
+            ClientMessage::SetIdentity { identity, replace } => f
+                .debug_struct("SetIdentity")
+                .field("identity", identity)
+                .field("replace", replace)
+                .finish(),
+            ClientMessage::SetDevice { cert } => {
+                f.debug_struct("SetDevice").field("cert", cert).finish()
+            }
+            ClientMessage::VaultGet => f.write_str("VaultGet"),
+            ClientMessage::RecoveryPut { data: _ } => f
+                .debug_struct("RecoveryPut")
+                .field("data", &Redacted)
+                .finish(),
+            ClientMessage::RecoveryGet => f.write_str("RecoveryGet"),
+            ClientMessage::VaultPut { version, data } => f
+                .debug_struct("VaultPut")
+                .field("version", version)
+                .field("data", &data.len())
+                .finish(),
+            ClientMessage::InboxAck { id } => f.debug_struct("InboxAck").field("id", id).finish(),
+            ClientMessage::LinkStart { message } => f
+                .debug_struct("LinkStart")
+                .field("message", message)
+                .finish(),
+            ClientMessage::LinkFetch => f.write_str("LinkFetch"),
+            ClientMessage::LinkAnswer { message, sealed: _ } => f
+                .debug_struct("LinkAnswer")
+                .field("message", message)
+                .field("sealed", &Redacted)
+                .finish(),
+            ClientMessage::EchoStart => f.write_str("EchoStart"),
+            ClientMessage::EchoEnd => f.write_str("EchoEnd"),
+            ClientMessage::Room { request } => {
+                f.debug_struct("Room").field("request", request).finish()
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for ServerMessage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ServerMessage::Welcome {
+                name,
+                address,
+                domain,
+                server,
+                admin,
+                device_token,
+                push_key,
+                identity,
+                devices,
+            } => f
+                .debug_struct("Welcome")
+                .field("name", name)
+                .field("address", address)
+                .field("domain", domain)
+                .field("server", server)
+                .field("admin", admin)
+                .field("device_token", &redacted(device_token))
+                .field("push_key", push_key)
+                .field("identity", identity)
+                .field("devices", devices)
+                .finish(),
+            ServerMessage::IdentityChanged { identity } => f
+                .debug_struct("IdentityChanged")
+                .field("identity", identity)
+                .finish(),
+            ServerMessage::Devices { devices } => {
+                f.debug_struct("Devices").field("devices", devices).finish()
+            }
+            ServerMessage::Recovery { data } => f
+                .debug_struct("Recovery")
+                .field("data", &redacted(data))
+                .finish(),
+            ServerMessage::Vault { version, data } => f
+                .debug_struct("Vault")
+                .field("version", version)
+                .field("data", &data.as_ref().map(Vec::len))
+                .finish(),
+            ServerMessage::VaultSaved { version } => f
+                .debug_struct("VaultSaved")
+                .field("version", version)
+                .finish(),
+            ServerMessage::VaultConflict { version, data } => f
+                .debug_struct("VaultConflict")
+                .field("version", version)
+                .field("data", &data.as_ref().map(Vec::len))
+                .finish(),
+            ServerMessage::VaultChanged { version } => f
+                .debug_struct("VaultChanged")
+                .field("version", version)
+                .finish(),
+            ServerMessage::Inbox { items } => {
+                f.debug_struct("Inbox").field("items", items).finish()
+            }
+            ServerMessage::LinkWaiting => f.write_str("LinkWaiting"),
+            ServerMessage::LinkPending { message } => f
+                .debug_struct("LinkPending")
+                .field("message", message)
+                .finish(),
+            ServerMessage::LinkAnswered { message, sealed: _ } => f
+                .debug_struct("LinkAnswered")
+                .field("message", message)
+                .field("sealed", &Redacted)
+                .finish(),
+            ServerMessage::EchoGranted { stream } => f
+                .debug_struct("EchoGranted")
+                .field("stream", stream)
+                .finish(),
+            ServerMessage::EchoStarted { stream } => f
+                .debug_struct("EchoStarted")
+                .field("stream", stream)
+                .finish(),
+            ServerMessage::EchoEnded { stream, reason } => f
+                .debug_struct("EchoEnded")
+                .field("stream", stream)
+                .field("reason", reason)
+                .finish(),
+            ServerMessage::Notice { message } => {
+                f.debug_struct("Notice").field("message", message).finish()
+            }
+            ServerMessage::Error { message } => {
+                f.debug_struct("Error").field("message", message).finish()
+            }
+            ServerMessage::AdminState {
+                signups,
+                pending,
+                accounts,
+            } => f
+                .debug_struct("AdminState")
+                .field("signups", signups)
+                .field("pending", pending)
+                .field("accounts", accounts)
+                .finish(),
+            ServerMessage::Room { event } => f.debug_struct("Room").field("event", event).finish(),
+        }
+    }
+}
+
 /// Requests about rooms, sent in [`ClientMessage::Room`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -500,9 +698,11 @@ pub enum RoomRequest {
         room: String,
         policy: moderation::SignedPolicy,
     },
-    /// A channel admin hands the channel to a new admin key, signed with
-    /// the current one (action `admin key <new key in base64url>`), as
-    /// when an admin is removed.
+    /// A channel admin hands the channel to a new admin key `key`, as when
+    /// an admin is removed. `signature` is the current admin key's over
+    /// [`moderation::handover_message`] for the channel's next handover
+    /// ([`moderation::ChannelState::next_handover`]); the server checks and
+    /// keeps it with [`moderation::ChannelState::hand_over`].
     SetAdminKey {
         room: String,
         #[serde(with = "b64")]
@@ -888,7 +1088,8 @@ const KIND_AUDIO_DOWN: u8 = 0x02;
 /// Layout: `[0x01][seq: u32 BE][payload]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioUp {
-    /// Frame number within the talk turn, starting at 0.
+    /// Frame number within the talk turn, starting at 0. Not
+    /// authenticated; see [`AudioDown::seq`].
     pub seq: u32,
     pub payload: Vec<u8>,
 }
@@ -899,6 +1100,9 @@ pub struct AudioUp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioDown {
     pub stream: u32,
+    /// The server's frame number. Not authenticated: the server, or anyone
+    /// on the way, can change it. Order frames and find gaps by the sealed
+    /// frame's own counter instead (`heimdall_e2ee::Opened::counter`).
     pub seq: u32,
     pub payload: Vec<u8>,
 }
@@ -1159,6 +1363,54 @@ mod tests {
             key_device: None,
         };
         assert!(!login.to_json().contains("device"));
+        // Logging a message gives no secret away.
+        let secret = "hunter2-secret";
+        let shown = [
+            ClientMessage::Login {
+                username: "kim".into(),
+                password: secret.into(),
+                protocol: 1,
+                device: None,
+                key_device: None,
+            },
+            ClientMessage::TokenLogin {
+                token: secret.into(),
+                protocol: 1,
+                device: None,
+                key_device: None,
+            },
+            ClientMessage::LinkAnswer {
+                message: vec![1],
+                sealed: secret.as_bytes().to_vec(),
+            },
+        ]
+        .map(|m| format!("{m:?}"));
+        for text in shown {
+            assert!(
+                text.contains("<redacted>") && !text.contains(secret),
+                "{text}"
+            );
+            assert!(
+                !text.contains(&format!("{:?}", secret.as_bytes())),
+                "{text}"
+            );
+        }
+        let welcome = ServerMessage::Welcome {
+            name: "kim".into(),
+            address: "kim@a.org".into(),
+            domain: "a.org".into(),
+            server: "x".into(),
+            admin: false,
+            device_token: Some(secret.into()),
+            push_key: None,
+            identity: None,
+            devices: Vec::new(),
+        };
+        let text = format!("{welcome:?}");
+        assert!(
+            text.contains("kim@a.org") && !text.contains(secret),
+            "{text}"
+        );
         let welcome =
             ServerMessage::from_json(r#"{"type":"welcome","name":"Kim","address":"Kim@a.org","domain":"a.org","server":"x"}"#)
                 .unwrap();
