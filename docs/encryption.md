@@ -271,6 +271,35 @@ admin can start a broken or taken-over channel over
 (`heimdall-server channel reset NAME`). Members make a new group the next
 time they connect.
 
+An **invite-only channel** has a random room key instead, so only those
+given it can join. Its creator's device makes the key and an admin key,
+and tells the server only the room id and the admin key: the server keeps
+it as a channel (its rules, bans and admin key chain) without its name,
+and lists it nowhere. Members invite others with a sealed inbox
+invitation carrying the key and the channel's name, signed; an app takes
+one only from a contact it added. Anyone holding the key can invite, as
+they could pass it on anyway. The rules say the channel is invite-only
+(`Policy.private`), and the server refuses rules that change that.
+
+### Welcome messages
+
+A channel's welcome message is sealed for its members, not put in its
+rules. An admin writes it as a `WelcomeNote` (the text and a random
+nonce), puts the SHA-256 of that in the signed rules, and seals it with
+the room's text key of the current epoch, under its own binding, so it
+cannot pass for a message. The server keeps one sealed copy per room and
+sends it after `Opened` and whenever it changes. When the group moves to
+a new epoch (someone joins or leaves), any member whose copy is older seals
+it again for the new one: the server takes a copy for a newer epoch from
+any member, and a different message in the same epoch only with an admin
+signature. A newcomer reads it once a member who has it has been online
+since they joined. Members take only a copy whose hash the signed rules
+pin, so the server cannot hand back an older or different one, and keep
+it on the device, sealed like stored history.
+
+The server cannot read a welcome message, but in a public channel it can
+join and read it like anyone else; in an invite-only one it cannot.
+
 ## Channel moderation
 
 A channel made in the app gets an **admin key** (Ed25519). Its creator
@@ -365,6 +394,8 @@ them.
 ## Possible next steps
 
 - Announcing a contact's new devices, not only new keys.
+- Banning in invite-only channels by changing the room key, so a banned
+  member's copy of it stops working even if the server would let them in.
 - Periodic key updates from each device, for post-compromise security
   without membership changes.
 - MIMI, for conversations across servers: it builds on these same MLS

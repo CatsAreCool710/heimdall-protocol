@@ -541,9 +541,11 @@ Changed:
   (see "Messages, nudges and stored history" in `docs/encryption.md`). So
   another device of the same account cannot delete it for everyone; it
   can still delete it from itself.
-- **A channel's welcome message** is part of its signed rules
-  (`Policy.welcome`), which the server can read, like the rest of the
-  rules. Don't put secrets in it. Channel info reads it out.
+- **A channel's welcome message** is sealed with the channel's keys; the
+  signed rules hold only its hash (`Policy.welcome`), and members seal it
+  again as the group changes. Someone joining hears it once it reaches
+  them; Channel info reads it again. See "Welcome messages" in
+  `docs/encryption.md`. Invite-only channels came with it.
 - **Each person's "keep" setting** only limits what that person is given
   of stored history. The conversation's own setting decides what is stored.
 - **Contact conversations' settings**: each person's choice is stored with
@@ -558,6 +560,4 @@ Not done yet:
   messages out" is for every conversation, and solo narrows it.
 - Setting the device's own history limits in the apps (the defaults are
   10,000 messages and 1,000 turns per conversation, and 200 MB in all).
-- The welcome message is not said to someone when they first join; it is
-  in Channel info.
 - Federation: stored history is per server; servers do not exchange it yet.

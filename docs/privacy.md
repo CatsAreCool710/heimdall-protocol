@@ -162,15 +162,17 @@ the account's devices, since the inbox is the account's own.
   and when and for how long someone talks. Who leaves an invitation for
   whom.
 - Public channels' names, admin keys and rules, and who is in them.
+- That an invite-only channel exists, its admin key and rules, and who is
+  in it while connected, but not its name. Invitations to it are sealed.
 - When a conversation's stored messages and turns were sent and how big
   they are, for as long as they are kept. Live, as with talk, it sees who
   sends a message or a nudge to which room.
 - Not what anyone says, their lists, their status, or their keys: those are
   sealed on the devices. A server that could read the vault or the audio
   would need the account's own devices to give their keys away.
-- Invite-only channels with a secret key (not built yet) would keep their
-  conversations sealed the same way; banning there works by changing the
-  key.
+- Channels' welcome messages are sealed for members; only their hash is
+  in the rules. In a public channel the server could still join and read
+  one like anyone; in an invite-only channel it cannot join.
 - Members of a conversation share its keys, so one could pass off audio as
   another's.
 - Without verifying, a server could give you a false identity key for
