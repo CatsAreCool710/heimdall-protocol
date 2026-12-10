@@ -56,6 +56,16 @@ pub struct Policy {
     pub banned: Vec<String>,
     #[serde(default)]
     pub domains: Domains,
+    /// How much of the channel's history is kept, below the server's
+    /// limits; `None` for the server's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<crate::Retention>,
+    /// The channel's welcome message: what it is for, its rules. Members
+    /// hear it when they join and when it changes. Signed with the rest,
+    /// so members know an admin wrote it; like the rules, it is not secret
+    /// (anyone may join a public channel and read it).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub welcome: String,
 }
 
 impl Policy {
@@ -73,9 +83,9 @@ impl Policy {
 /// signature by the admin key over them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedPolicy {
-    #[serde(with = "crate::b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub policy: Vec<u8>,
-    #[serde(with = "crate::b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub signature: Vec<u8>,
 }
 
@@ -104,7 +114,7 @@ pub struct ChannelState {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
-        with = "crate::b64_opt"
+        with = "serde_with::As::<Option<crate::B64>>"
     )]
     pub admin_key: Option<Vec<u8>>,
     /// The latest handovers from one admin key to the next, oldest first,
@@ -124,18 +134,18 @@ pub struct ChannelState {
 /// server keeps cannot mix two branches.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handover {
-    #[serde(with = "crate::b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub from: Vec<u8>,
-    #[serde(with = "crate::b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub to: Vec<u8>,
     /// Its place in the channel's chain of handovers, from 1.
     pub index: u64,
     /// [`Handover::hash`] of the handover before, or [`first_link`] for
     /// the first.
-    #[serde(with = "crate::b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub prev: Vec<u8>,
     /// By `from`, over [`handover_message`].
-    #[serde(with = "crate::b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub signature: Vec<u8>,
 }
 

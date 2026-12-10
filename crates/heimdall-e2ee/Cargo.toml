@@ -28,6 +28,8 @@ rand = "0.8.5"
 tracing = "0.1.44"
 bip39 = "3.0.0"
 zeroize = { version = "1.9.2", features = ["derive"] }
+base16ct = { version = "0.2.0", features = ["alloc"] }
+serde_with = { version = "3.25.0", default-features = false, features = ["std", "base64"] }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }

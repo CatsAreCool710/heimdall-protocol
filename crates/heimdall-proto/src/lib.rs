@@ -184,6 +184,103 @@ pub struct Status {
 /// Longest status message, in characters.
 pub const MAX_STATUS_MESSAGE: usize = 100;
 
+/// How much history is kept: text messages and voice turns, each as a
+/// number per conversation and an age, whichever is reached first. Zero
+/// keeps none: only what arrives live, as on IRC. Set at four levels (the
+/// server, the conversation, the person, the device), each of which can
+/// only lower what the one above allows ([`Retention::min`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Retention {
+    /// Days text messages are kept.
+    pub text_days: u32,
+    /// Most text messages kept per conversation.
+    pub text_count: u32,
+    /// Hours voice turns are kept.
+    pub voice_hours: u32,
+    /// Most voice turns kept per conversation.
+    pub voice_count: u32,
+}
+
+impl Retention {
+    /// Nothing kept: live only.
+    pub const NONE: Retention = Retention {
+        text_days: 0,
+        text_count: 0,
+        voice_hours: 0,
+        voice_count: 0,
+    };
+
+    /// No limit of its own: whatever the level above allows.
+    pub const ANY: Retention = Retention {
+        text_days: u32::MAX,
+        text_count: u32::MAX,
+        voice_hours: u32::MAX,
+        voice_count: u32::MAX,
+    };
+
+    /// The lower of each limit: what both allow.
+    pub fn min(self, other: Retention) -> Retention {
+        Retention {
+            text_days: self.text_days.min(other.text_days),
+            text_count: self.text_count.min(other.text_count),
+            voice_hours: self.voice_hours.min(other.voice_hours),
+            voice_count: self.voice_count.min(other.voice_count),
+        }
+    }
+
+    /// Whether text is kept at all.
+    pub fn keeps_text(self) -> bool {
+        self.text_days > 0 && self.text_count > 0
+    }
+
+    /// Whether voice is kept at all.
+    pub fn keeps_voice(self) -> bool {
+        self.voice_hours > 0 && self.voice_count > 0
+    }
+}
+
+impl Default for Retention {
+    fn default() -> Retention {
+        Retention::ANY
+    }
+}
+
+/// Longest text message, in characters.
+pub const MAX_TEXT_CHARS: usize = 2000;
+
+/// Longest announcement or message of the day, in characters.
+pub const MAX_ANNOUNCEMENT_CHARS: usize = 2000;
+
+/// Most stored items one `History` answer holds.
+pub const MAX_HISTORY_BATCH: u32 = 200;
+
+/// Largest sealed text message, in bytes: the text, its padding, the
+/// signature and the sealing.
+pub const MAX_MESSAGE: usize = 16 * 1024;
+
+/// A stored text message, in a [`RoomEvent::History`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoredMessage {
+    pub seq: u64,
+    /// When the server took it, in seconds since 1970. Only a hint: the
+    /// sealed note carries the sender's own time.
+    pub at: i64,
+    #[serde(with = "serde_with::As::<crate::B64>")]
+    pub data: Vec<u8>,
+}
+
+/// A stored voice turn, as listed in [`RoomEvent::Missed`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TurnInfo {
+    pub seq: u64,
+    /// When it started, in seconds since 1970, by the server's clock.
+    pub at: i64,
+    /// How long it lasted.
+    pub millis: u32,
+    /// Its size in bytes, to judge the download.
+    pub size: u32,
+}
+
 /// What a push notification says. Sent encrypted to the device (RFC 8291),
 /// so the push service in between only sees that something arrived. It
 /// names no one, so the notification itself gives nobody away.
@@ -200,7 +297,7 @@ pub enum PushEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboxItem {
     pub id: i64,
-    #[serde(with = "b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub data: Vec<u8>,
 }
 
@@ -265,7 +362,7 @@ pub enum ClientMessage {
     /// Keep the account secret sealed with a recovery key, replacing any
     /// copy before. The server cannot open it.
     RecoveryPut {
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         data: Vec<u8>,
     },
     /// Ask for the sealed copy; answered with `Recovery`.
@@ -274,14 +371,14 @@ pub enum ClientMessage {
     /// if another device saved since, the answer is `VaultConflict`.
     VaultPut {
         version: u64,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         data: Vec<u8>,
     },
     /// An inbox item was dealt with; delete it.
     InboxAck { id: i64 },
     /// New device: wait to be linked, with this device's SPAKE2 message.
     LinkStart {
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         message: Vec<u8>,
     },
     /// Linking device: get the waiting device's SPAKE2 message.
@@ -289,11 +386,15 @@ pub enum ClientMessage {
     /// Linking device: answer with its own SPAKE2 message and the sealed
     /// account secret.
     LinkAnswer {
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         message: Vec<u8>,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         sealed: Vec<u8>,
     },
+    /// How much of its conversations' history this account wants its
+    /// server to keep for it: the person's level of [`Retention`]. Kept with
+    /// the account; answered with `Keep`.
+    SetKeep { keep: Retention },
     /// Talk to Echo.
     EchoStart,
     /// Stop talking to Echo; the playback follows.
@@ -330,6 +431,16 @@ pub enum ServerMessage {
         identity: Option<IdentityInfo>,
         #[serde(default)]
         devices: Vec<DeviceCert>,
+        /// The server's message of the day, if it has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        motd: Option<String>,
+        /// The most history the server keeps.
+        #[serde(default)]
+        history: Retention,
+        /// What this account asked its server to keep for it
+        /// ([`ClientMessage::SetKeep`]).
+        #[serde(default)]
+        keep: Retention,
     },
     /// The account's keys changed: another device started over.
     IdentityChanged {
@@ -341,13 +452,21 @@ pub enum ServerMessage {
     },
     /// The account secret sealed with a recovery key, if one was set up.
     Recovery {
-        #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_opt")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
         data: Option<Vec<u8>>,
     },
     /// The vault. `data` is `None` before anything was saved.
     Vault {
         version: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_opt")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
         data: Option<Vec<u8>>,
     },
     /// Your `VaultPut` was saved as `version`.
@@ -358,7 +477,11 @@ pub enum ServerMessage {
     /// Merge and try again.
     VaultConflict {
         version: u64,
-        #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_opt")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
         data: Option<Vec<u8>>,
     },
     /// Another of your devices saved the vault.
@@ -373,14 +496,14 @@ pub enum ServerMessage {
     LinkWaiting,
     /// Answer to `LinkFetch`.
     LinkPending {
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         message: Vec<u8>,
     },
     /// The linking device's answer, for the new device.
     LinkAnswered {
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         message: Vec<u8>,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         sealed: Vec<u8>,
     },
     /// You may talk to Echo; start sending audio.
@@ -405,6 +528,23 @@ pub enum ServerMessage {
     /// in (an admin gave or took them). Offer administration, or stop.
     AdminChanged {
         admin: bool,
+    },
+    /// A message from the server's admins to every user. Not end-to-end
+    /// encrypted: the server is its sender. Sent live, and at login for
+    /// those who missed it, until it expires. `id` goes up.
+    Announcement {
+        id: i64,
+        at: i64,
+        text: String,
+    },
+    /// The message of the day changed while logged in.
+    Motd {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        motd: Option<String>,
+    },
+    /// Answer to `SetKeep`: what the server keeps for this account now.
+    Keep {
+        keep: Retention,
     },
     Error {
         message: String,
@@ -508,6 +648,9 @@ impl std::fmt::Debug for ClientMessage {
                 .field("message", message)
                 .field("sealed", &Redacted)
                 .finish(),
+            ClientMessage::SetKeep { keep } => {
+                f.debug_struct("SetKeep").field("keep", keep).finish()
+            }
             ClientMessage::EchoStart => f.write_str("EchoStart"),
             ClientMessage::EchoEnd => f.write_str("EchoEnd"),
             ClientMessage::Room { request } => {
@@ -530,6 +673,9 @@ impl std::fmt::Debug for ServerMessage {
                 push_key,
                 identity,
                 devices,
+                motd,
+                history,
+                keep,
             } => f
                 .debug_struct("Welcome")
                 .field("name", name)
@@ -541,6 +687,9 @@ impl std::fmt::Debug for ServerMessage {
                 .field("push_key", push_key)
                 .field("identity", identity)
                 .field("devices", devices)
+                .field("motd", motd)
+                .field("history", history)
+                .field("keep", keep)
                 .finish(),
             ServerMessage::IdentityChanged { identity } => f
                 .debug_struct("IdentityChanged")
@@ -604,6 +753,14 @@ impl std::fmt::Debug for ServerMessage {
                 .debug_struct("AdminChanged")
                 .field("admin", admin)
                 .finish(),
+            ServerMessage::Announcement { id, at, text } => f
+                .debug_struct("Announcement")
+                .field("id", id)
+                .field("at", at)
+                .field("text", text)
+                .finish(),
+            ServerMessage::Motd { motd } => f.debug_struct("Motd").field("motd", motd).finish(),
+            ServerMessage::Keep { keep } => f.debug_struct("Keep").field("keep", keep).finish(),
             ServerMessage::Error { message } => {
                 f.debug_struct("Error").field("message", message).finish()
             }
@@ -635,22 +792,26 @@ pub enum RoomRequest {
     /// with other admins ([`keys::channel_admin_message`]).
     ChannelCreate {
         name: String,
-        #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_opt")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
         admin_key: Option<Vec<u8>>,
     },
     /// Leave a sealed note in an account's inbox.
     Deliver {
         to: String,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         data: Vec<u8>,
     },
     /// Open a room: `proof` is the server's challenge signed with the room's
     /// auth key (see [`keys::room_proof_message`]).
     Open {
         room: String,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         auth_key: Vec<u8>,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         proof: Vec<u8>,
         /// This device's push watch on the room, if it has one, so it is
         /// not woken while it listens.
@@ -673,7 +834,7 @@ pub enum RoomRequest {
     /// channels' rooms are not.
     Create {
         room: String,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         group_info: Vec<u8>,
         #[serde(default)]
         closable: bool,
@@ -682,9 +843,9 @@ pub enum RoomRequest {
     Commit {
         room: String,
         epoch: u64,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         commit: Vec<u8>,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         group_info: Vec<u8>,
     },
     /// A sealed note for the room's other connections, or only for `to`.
@@ -692,7 +853,7 @@ pub enum RoomRequest {
         room: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         to: Option<u32>,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         data: Vec<u8>,
     },
     /// Ask for the floor in a room; `note` says who, sealed. In a channel,
@@ -700,9 +861,13 @@ pub enum RoomRequest {
     /// action `talk`) takes the floor from whoever has it.
     TalkStart {
         room: String,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         note: Vec<u8>,
-        #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_opt")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
         admin: Option<Vec<u8>>,
     },
     /// A channel admin publishes the channel's rules, signed with its
@@ -718,9 +883,9 @@ pub enum RoomRequest {
     /// keeps it with [`moderation::ChannelState::hand_over`].
     SetAdminKey {
         room: String,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         key: Vec<u8>,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         signature: Vec<u8>,
     },
     /// A channel admin puts connection `sub` out of the room (action
@@ -728,11 +893,62 @@ pub enum RoomRequest {
     Kick {
         room: String,
         sub: u32,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         signature: Vec<u8>,
     },
     /// Give the floor back.
     TalkEnd,
+    /// Get the attention of the others in a room, live: `data` is a sealed
+    /// nudge note. Not stored. In a channel only its admins may, with
+    /// `admin` signed with its admin key (action `nudge`), and at most one
+    /// a minute goes to it.
+    Nudge {
+        room: String,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        data: Vec<u8>,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
+        admin: Option<Vec<u8>>,
+    },
+    /// Post a sealed text message. The server stores it as the room's
+    /// history settings allow and sends it to the room's connections,
+    /// this one included, as [`RoomEvent::Message`].
+    Message {
+        room: String,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        data: Vec<u8>,
+    },
+    /// Ask for stored text messages after `after` (a sequence number, 0
+    /// for all), oldest first, at most `limit` ([`MAX_HISTORY_BATCH`]).
+    History {
+        room: String,
+        after: u64,
+        limit: u32,
+    },
+    /// Ask which stored voice turns came after `after`.
+    Missed { room: String, after: u64 },
+    /// Download one stored voice turn.
+    FetchTurn { room: String, seq: u64 },
+    /// Delete a stored message or turn. Its poster may delete their own; a
+    /// channel admin any, with `admin` signed with its admin key (action
+    /// `remove <seq>`).
+    Remove {
+        room: String,
+        seq: u64,
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
+        admin: Option<Vec<u8>>,
+    },
+    /// How much of a contact conversation's history to keep. Either person
+    /// may set it, and the lower of the two settings holds for both.
+    /// Channels' history is set in their signed rules instead.
+    SetRetention { room: String, retention: Retention },
     /// Get a push notification when someone talks in this room while this
     /// device is not connected. `watch` is a random id this device also
     /// gives in `Open`, so it is not woken while it listens.
@@ -753,7 +969,7 @@ pub enum RoomRequest {
 pub enum RoomEvent {
     /// Sent once, right after login. Sign `challenge` to open rooms.
     Ready {
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         challenge: Vec<u8>,
     },
     /// Answer to `Directory`. `identity` is `None` if there is no such
@@ -792,6 +1008,14 @@ pub enum RoomEvent {
         /// For a channel: its admin key and rules.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         channel: Option<moderation::ChannelState>,
+        /// How much of this room's history the server keeps: its own
+        /// limits and the conversation's together.
+        #[serde(default)]
+        retention: Retention,
+        /// The newest stored item's sequence number, 0 for none: compare
+        /// with the last one this device has to know whether to catch up.
+        #[serde(default)]
+        last: u64,
     },
     /// A channel's admin key or rules changed.
     ChannelChanged {
@@ -837,7 +1061,11 @@ pub enum RoomEvent {
         epoch: Option<u64>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         commits: Vec<RoomCommit>,
-        #[serde(default, skip_serializing_if = "Option::is_none", with = "b64_opt")]
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
         group_info: Option<Vec<u8>>,
     },
     /// Your `Create` or `Commit` was accepted: the group is now in `epoch`.
@@ -855,14 +1083,14 @@ pub enum RoomEvent {
     Committed {
         room: String,
         epoch: u64,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         commit: Vec<u8>,
     },
     /// A note posted in the room by connection `from`.
     Posted {
         room: String,
         from: u32,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         data: Vec<u8>,
     },
     /// You hold the floor; start sending audio.
@@ -873,7 +1101,7 @@ pub enum RoomEvent {
     /// The floor is taken; `note` is the talker's.
     Busy {
         room: String,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         note: Vec<u8>,
     },
     /// Connection `from` started talking.
@@ -881,7 +1109,7 @@ pub enum RoomEvent {
         room: String,
         stream: u32,
         from: u32,
-        #[serde(with = "b64")]
+        #[serde(with = "serde_with::As::<crate::B64>")]
         note: Vec<u8>,
     },
     /// A talk turn ended. With `reason` set, the server ended it.
@@ -890,6 +1118,62 @@ pub enum RoomEvent {
         stream: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
+    },
+    /// Connection `from` nudged the room.
+    Nudged {
+        room: String,
+        from: u32,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        data: Vec<u8>,
+    },
+    /// A text message, live. `seq` is 0 when it was not stored.
+    Message {
+        room: String,
+        seq: u64,
+        at: i64,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        data: Vec<u8>,
+    },
+    /// Answer to `History`: stored messages, oldest first. `more` says
+    /// there are others after the last.
+    History {
+        room: String,
+        messages: Vec<StoredMessage>,
+        more: bool,
+    },
+    /// Answer to `Missed`: stored voice turns, oldest first.
+    Missed {
+        room: String,
+        turns: Vec<TurnInfo>,
+    },
+    /// Answer to `FetchTurn`: the turn's sealed talk note and its sealed
+    /// frames in order, and the group epoch it was recorded in. Sent on the
+    /// connection's reliable stream, never as datagrams.
+    Turn {
+        room: String,
+        seq: u64,
+        at: i64,
+        epoch: u64,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        note: Vec<u8>,
+        #[serde(with = "serde_with::As::<Vec<crate::B64>>")]
+        frames: Vec<Vec<u8>>,
+    },
+    /// A voice turn was stored: it is in the room's history now.
+    TurnStored {
+        room: String,
+        turn: TurnInfo,
+    },
+    /// A stored message or turn was deleted: stop showing it.
+    Removed {
+        room: String,
+        seq: u64,
+    },
+    /// How much of the room's history is kept changed: the conversation's
+    /// setting, or the server's.
+    RetentionChanged {
+        room: String,
+        retention: Retention,
     },
     Error {
         message: String,
@@ -900,57 +1184,34 @@ pub enum RoomEvent {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomCommit {
     pub epoch: u64,
-    #[serde(with = "b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub commit: Vec<u8>,
 }
 
-/// Bytes as base64url without padding, in JSON.
-pub(crate) mod b64 {
-    use base64::Engine;
-    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    use serde::{Deserialize, Deserializer, Serializer};
+/// Bytes as base64url without padding, in JSON; padding is accepted when
+/// reading. Use as `#[serde(with = "serde_with::As::<B64>")]`, with
+/// `Option<B64>` or `Vec<B64>` for optional bytes and lists.
+pub type B64 =
+    serde_with::base64::Base64<serde_with::base64::UrlSafe, serde_with::formats::Unpadded>;
 
-    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&URL_SAFE_NO_PAD.encode(bytes))
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-        let text = String::deserialize(d)?;
-        URL_SAFE_NO_PAD
-            .decode(text.trim_end_matches('='))
-            .map_err(serde::de::Error::custom)
-    }
-}
-
-pub(crate) mod b64_opt {
-    use serde::{Deserialize, Deserializer, Serializer};
-
-    pub fn serialize<S: Serializer>(bytes: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
-        match bytes {
-            Some(b) => super::b64::serialize(b, s),
-            None => s.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
-        #[derive(Deserialize)]
-        struct Wrapped(#[serde(with = "super::b64")] Vec<u8>);
-        Ok(Option::<Wrapped>::deserialize(d)?.map(|Wrapped(b)| b))
-    }
-}
+/// base64url, written without padding, read with or without.
+const BASE64URL: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+    &base64::alphabet::URL_SAFE,
+    base64::engine::GeneralPurposeConfig::new()
+        .with_encode_padding(false)
+        .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+);
 
 /// Encodes bytes as base64url without padding.
 pub fn to_b64(bytes: &[u8]) -> String {
     use base64::Engine;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(bytes)
+    BASE64URL.encode(bytes)
 }
 
 /// Decodes base64url, with or without padding.
 pub fn from_b64(text: &str) -> Option<Vec<u8>> {
     use base64::Engine;
-    base64::engine::general_purpose::URL_SAFE_NO_PAD
-        .decode(text.trim_end_matches('='))
-        .ok()
+    BASE64URL.decode(text).ok()
 }
 
 /// An account's address as identities spell it: lower case.
@@ -1033,6 +1294,15 @@ pub enum AdminRequest {
     },
     Enable {
         name: String,
+    },
+    /// Send an announcement to every user ([`ServerMessage::Announcement`]).
+    Announce {
+        text: String,
+    },
+    /// Set the message of the day, or clear it with `None`.
+    SetMotd {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        motd: Option<String>,
     },
 }
 
@@ -1264,6 +1534,79 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retention_levels_only_lower() {
+        let server = Retention {
+            text_days: 30,
+            text_count: 10_000,
+            voice_hours: 24,
+            voice_count: 50,
+        };
+        let channel = Retention {
+            text_days: 7,
+            voice_hours: 0,
+            ..Retention::ANY
+        };
+        let both = server.min(channel);
+        assert_eq!(both.text_days, 7);
+        assert_eq!(both.text_count, 10_000);
+        assert!(both.keeps_text());
+        assert!(!both.keeps_voice());
+        assert_eq!(Retention::ANY.min(server), server);
+        assert!(!Retention::NONE.keeps_text());
+        // Missing from an older message: no limit of its own.
+        let opened: RoomEvent = serde_json::from_str(
+            r#"{"type":"opened","room":"r","sub":1,"exists":true,"others":[]}"#,
+        )
+        .unwrap();
+        let RoomEvent::Opened {
+            retention, last, ..
+        } = opened
+        else {
+            panic!()
+        };
+        assert_eq!((retention, last), (Retention::ANY, 0));
+    }
+
+    #[test]
+    fn stored_turns_roundtrip() {
+        let turn = RoomEvent::Turn {
+            room: "r".into(),
+            seq: 7,
+            at: 1_700_000_000,
+            epoch: 3,
+            note: vec![1, 2],
+            frames: vec![vec![0xfb], vec![], vec![0xff, 0]],
+        };
+        let json = serde_json::to_string(&turn).unwrap();
+        assert!(json.contains(r#""frames":["-w","","_wA"]"#), "{json}");
+        assert_eq!(serde_json::from_str::<RoomEvent>(&json).unwrap(), turn);
+        let history = ServerMessage::Room {
+            event: RoomEvent::History {
+                room: "r".into(),
+                messages: vec![StoredMessage {
+                    seq: 1,
+                    at: 2,
+                    data: vec![3],
+                }],
+                more: false,
+            },
+        };
+        assert_eq!(
+            ServerMessage::from_json(&history.to_json()).unwrap(),
+            history
+        );
+        let announce = ServerMessage::Announcement {
+            id: 1,
+            at: 2,
+            text: "maintenance tonight".into(),
+        };
+        assert_eq!(
+            ServerMessage::from_json(&announce.to_json()).unwrap(),
+            announce
+        );
+    }
+
+    #[test]
     fn client_message_json_shape() {
         assert_eq!(
             ClientMessage::EchoStart.to_json(),
@@ -1327,6 +1670,8 @@ mod tests {
                     handovers: Vec::new(),
                     policy: None,
                 }),
+                retention: Retention::NONE,
+                last: 4,
             },
         ];
         let wrap = |event| ServerMessage::Room { event };
@@ -1418,6 +1763,9 @@ mod tests {
             push_key: None,
             identity: None,
             devices: Vec::new(),
+            motd: None,
+            history: Retention::ANY,
+            keep: Retention::ANY,
         };
         let text = format!("{welcome:?}");
         assert!(

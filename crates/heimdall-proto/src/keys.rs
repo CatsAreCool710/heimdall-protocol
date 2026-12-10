@@ -10,11 +10,11 @@ use serde::{Deserialize, Serialize};
 /// signed by the identity key.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdentityInfo {
-    #[serde(with = "crate::b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub identity_key: Vec<u8>,
-    #[serde(with = "crate::b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub inbox_key: Vec<u8>,
-    #[serde(with = "crate::b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub signature: Vec<u8>,
 }
 
@@ -42,9 +42,9 @@ pub struct DeviceCert {
     /// `name@domain`, lower case.
     pub address: String,
     pub device: String,
-    #[serde(with = "crate::b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub key: Vec<u8>,
-    #[serde(with = "crate::b64")]
+    #[serde(with = "serde_with::As::<crate::B64>")]
     pub signature: Vec<u8>,
 }
 

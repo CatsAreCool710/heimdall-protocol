@@ -813,3 +813,94 @@ async fn deleted_secrets_leave_no_copy_in_the_files() {
     device.set_secret(AccountSecret::generate()).await.unwrap();
     assert!(!holds(&files()));
 }
+
+/// Moves the group on `n` epochs: someone new joins each time.
+async fn new_epochs(accounts: &mut Accounts, server: &mut Server, n: usize) {
+    for i in 0..n {
+        let mut other = accounts.device(&format!("guest{i}@example.org")).await;
+        join(server, &mut other);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stored_history_opens_after_the_group_moves_on_and_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kim.db");
+    let (mut accounts, mut server) = (Accounts::default(), Server::default());
+    let mut bo = started(&mut accounts, &mut server, "bo@example.org").await;
+    let mut kim = accounts.open(Some(&path), "kim@example.org").await;
+    kim.keep_history_keys(Duration::from_secs(3600), Duration::from_secs(3600));
+    join(&mut server, &mut kim);
+    server.catch_up(&mut bo);
+
+    // Bo writes and talks in epoch 1.
+    let text = bo.seal_text(&room(), b"on my way").unwrap();
+    assert_eq!(text[..8], 1u64.to_be_bytes(), "the epoch goes in front");
+    let turn = new_turn();
+    let note = bo.encrypt(&room(), b"talk note").unwrap();
+    let frame = bo.encrypt_audio(&room(), &turn, b"opus").unwrap();
+    // Live, Kim reads it at once.
+    let opened = kim.open_text(&room(), &text).unwrap();
+    assert_eq!(opened.payload, b"on my way");
+    assert_eq!(opened.sender.unwrap().address, "bo@example.org");
+
+    // Five more epochs: more than live audio keeps.
+    new_epochs(&mut accounts, &mut server, 5).await;
+    server.catch_up(&mut kim);
+    assert!(
+        kim.decrypt_audio(&room(), &turn, &frame).is_err(),
+        "live keys are gone"
+    );
+    drop(kim);
+
+    // After a restart, the kept keys still open the stored message and turn,
+    // and a stored turn plays as often as asked.
+    let mut kim = Device::open(Some(&path)).await.unwrap();
+    kim.bind("kim@example.org").await.unwrap();
+    kim.keep_history_keys(Duration::from_secs(3600), Duration::from_secs(3600));
+    assert_eq!(kim.open_text(&room(), &text).unwrap().payload, b"on my way");
+    for _ in 0..2 {
+        let played = kim.open_stored_audio(&room(), 1, &turn, &frame).unwrap();
+        assert_eq!(played.payload, b"opus");
+        assert_eq!(played.sender.unwrap().address, "bo@example.org");
+    }
+    assert_eq!(
+        kim.open_stored_note(&room(), 1, &note).unwrap().payload,
+        b"talk note"
+    );
+    // Only for its own turn, kind and epoch.
+    assert!(
+        kim.open_stored_audio(&room(), 1, &new_turn(), &frame)
+            .is_none()
+    );
+    assert!(kim.open_stored_note(&room(), 1, &frame).is_none());
+    assert!(kim.open_stored_audio(&room(), 2, &turn, &frame).is_none());
+    // A note cannot pass for a text message, nor the other way round.
+    let mut forged = 1u64.to_be_bytes().to_vec();
+    forged.extend_from_slice(&note);
+    assert!(kim.open_text(&room(), &forged).is_err());
+    assert!(kim.open_stored_note(&room(), 1, &text[8..]).is_none());
+
+    // With the windows closed, the old keys go: text and voice apart.
+    kim.keep_history_keys(Duration::from_secs(3600), Duration::ZERO);
+    assert!(kim.open_stored_audio(&room(), 1, &turn, &frame).is_none());
+    assert!(kim.open_text(&room(), &text).is_ok());
+    kim.keep_history_keys(Duration::ZERO, Duration::ZERO);
+    assert!(kim.open_text(&room(), &text).is_err());
+    // The current epoch's keys are kept whatever the windows.
+    let now = bo_current(&mut bo, &server);
+    assert_eq!(kim.open_text(&room(), &now).unwrap().payload, b"now");
+    // A conversation gone from the device takes its kept keys along.
+    kim.drop_history_keys(&room());
+    drop(kim);
+    let mut kim = Device::open(Some(&path)).await.unwrap();
+    kim.bind("kim@example.org").await.unwrap();
+    // The group itself is still there, so the current epoch opens from it.
+    assert_eq!(kim.open_text(&room(), &now).unwrap().payload, b"now");
+}
+
+/// Bo, caught up, writes "now" in the current epoch.
+fn bo_current(bo: &mut Device, server: &Server) -> Vec<u8> {
+    server.catch_up(bo);
+    bo.seal_text(&room(), b"now").unwrap()
+}

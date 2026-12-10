@@ -412,10 +412,13 @@ pub const LINK_CODE_DIGITS: usize = 8;
 
 /// A new linking code: eight random digits.
 pub fn link_code() -> String {
-    let mut bytes = [0u8; LINK_CODE_DIGITS];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
-    // 256 is not a multiple of 10, but the bias this leaves is tiny.
-    bytes.iter().map(|b| char::from(b'0' + b % 10)).collect()
+    use rand::Rng;
+    let digits = rand::distributions::Uniform::from(b'0'..=b'9');
+    rand::rngs::OsRng
+        .sample_iter(digits)
+        .take(LINK_CODE_DIGITS)
+        .map(char::from)
+        .collect()
 }
 
 /// Spaces and dashes typed in a code do not count.
