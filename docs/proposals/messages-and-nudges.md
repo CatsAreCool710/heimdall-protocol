@@ -1,7 +1,6 @@
 # Proposal: text messages, missed voice and nudges
 
-Status: proposal, not built. The mixed option is the one proposed: text
-kept for 30 days, voice for 24 hours. Heimdall is unreleased, so this stays
+Status: proposal, not built. Heimdall is unreleased, so this stays
 protocol version 1.
 
 ## What it adds
@@ -17,7 +16,8 @@ protocol version 1.
   before talking, with its own sound. Live only, never stored.
 
 In short: text is cheap and kept for weeks, voice is large and kept for a
-day, and each server's operator sets the most for both.
+day. How much is kept is configurable at every level, down to nothing at
+all, as on IRC (see "Storage and retention").
 
 Both fit the model the apps already use. Each conversation already has an
 MLS group and a room, and the apps already post sealed, signed notes there
@@ -58,7 +58,8 @@ terminal client gets a `nudge [NAME]` command.
 A message is a note, `Note::Text`, sealed and signed like the others. It
 carries:
 
-- `id`: 16 random bytes, so a copy delivered twice shows once;
+- `id`: a UUID (version 7, inside the sealed note), so a copy delivered
+  twice shows once;
 - `body`: the text, at most 2,000 characters;
 - `reply_to` (optional): the id of the message it answers.
 
@@ -82,19 +83,20 @@ catches up.
 
 ### Storage and forward secrecy
 
-The server keeps a room's messages for 30 days (`[messages] keep_days`,
-which an operator can lower or set to 0 for live-only), and at most 10,000
-per room. Deleting a room deletes its messages.
+How long and how many messages are kept, including none, is set as
+described under "Storage and retention". Deleting a room deletes its
+messages.
 
 Catching up after a long time offline needs the old encryption keys, and
 devices keep keys for only the current epoch and the two before it. Two
 choices:
 
-1. **Keep a text key per epoch for 30 days** (an MLS exporter secret,
-   labelled for text only, kept in the key store and deleted after 30
-   days). Offline devices can read everything still stored. Someone who
-   steals a device's key database can read 30 days of stored messages: the
-   same window as the server's storage, and only for text, never audio.
+1. **Keep a text key per epoch for the storage window** (an MLS exporter
+   secret, labelled for text only, kept in the key store and deleted when
+   the window ends). Offline devices can read everything still stored.
+   Someone who steals a device's key database can read the window's stored
+   messages: the same window as the server's storage. With storage set to
+   none, no such keys are kept.
 2. **No extra keys.** Messages from epochs a device no longer has show as
    "A message that could not be decrypted (it was sent before your keys
    changed)". This is simpler and has stronger forward secrecy, but it
@@ -176,15 +178,16 @@ encryption overhead). Frames lost on the way up are missing from the
 recording too; over QUIC that is rare, and the decoder covers small gaps
 as it does live.
 
-A turn is not stored when the room's rules or the talker say not to (see
-Settings), or when it is shorter than half a second (a stray key press).
+A turn is not stored when the settings say not to (see "Storage and
+retention"), or when it is shorter than half a second (a stray key press).
 
 ### Keeping and deleting
 
-- A sweep every minute deletes turns older than the window (24 hours by
-  default) and beyond the newest 50 of each conversation.
+- A sweep every minute deletes turns past the limits set under "Storage
+  and retention" (by default older than 24 hours, or beyond the newest 50
+  of a conversation).
 - A server-wide disk cap drops the oldest turns first.
-- At most that is about 2.5 MB per conversation.
+- With the defaults that is at most about 2.5 MB per conversation.
 - Deleting a room deletes its turns; an admin removing a turn works as for
   text messages (`RemoveMessage`).
 
@@ -208,11 +211,13 @@ Fetching all of them on Wi-Fi can come later as an option.
 Today a device keeps the keys of its room's current epoch and the two
 before it. A busy channel can pass more epochs than that in a day, so
 audio keys are kept by time instead: every epoch younger than the window,
-deleted after it. Someone who steals a device can then hear at most the
-last 24 hours, the same window the server keeps. A device that joined
-after a turn cannot play it: that is the MLS rule.
+deleted after it. Someone who steals a device can then hear at most what
+was sent within the server's window, 24 hours by default. A device that
+joined after a turn cannot play it: that is the MLS rule.
 
 The same applies to text with its own, longer window (option 1 above).
+With voice storage set to none, keys go back to the current epoch and the
+two before it, as today.
 
 ### Opening a stored turn
 
@@ -239,19 +244,6 @@ Turns not heard because of Solo, Busy or a held contact are marked missed
 too, so nothing is lost for good. Played turns are marked on the
 account's devices through the vault, not told to anyone: there are no
 read receipts.
-
-### Settings
-
-- **Server**, a `[history]` section: `voice_hours` (24 by default; 0
-  turns missed voice off), `voice_turns_per_conversation` (50) and
-  `voice_total_mb` (a disk cap). The text settings go there too:
-  `text_days` and `text_per_conversation`.
-- **Channel admins:** a shorter window, or none, in the signed channel
-  rules; never longer than the server allows.
-- **Private conversations:** the shorter of the two people's settings.
-- **Per person:** "Don't keep my voice", sent with each turn's start. An
-  honest server obeys it. A dishonest one could keep the sealed copy, but
-  could still never play it, and the keys are gone after the window.
 
 ### What the server learns
 
@@ -287,16 +279,15 @@ history until the device's own limit pushes it out.
 
 ### Limits
 
-- A size limit, 200 MB by default (about 6,000 ten-second turns), set in
-  Options. When it is reached the oldest voice goes first; text, being
-  tiny, is kept unless the age limit removes it.
-- An age limit, off by default, for people who want history gone after
-  a week or a month.
+How much a device keeps is the last level of "Storage and retention":
+a number of messages and of voice turns per conversation, a size, an
+age, or nothing. Besides that:
+
 - **Clear history**, for one conversation or all, in the history list's
   context menu and in Options. Logging out for good deletes it with the
   keys.
-- "Keep history on this device" can be turned off altogether: then only
-  what the server still holds can be played.
+- With device history set to none, the list shows only this session's
+  items and what the server still holds.
 
 A stolen, unlocked device gives up its history: that is the price of
 keeping one, and why the limits and the off switch exist. History is
@@ -309,7 +300,9 @@ not synced between devices: each keeps what it heard or caught up on.
   - "Kim, 14:02, voice, 8 seconds, missed"
   - "You, 14:03, voice, 3 seconds"
   - "Kim, 14:05: on my way"
-- **Enter** plays a voice item or reads a text item. **Escape** stops.
+- A text item's line is the message, so the screen reader has already
+  read it: **Enter** on it starts a reply. **Enter** on a voice item
+  plays it, and **Escape** stops.
 - **Ctrl+P** plays the next missed turn in the selected conversation,
   from anywhere in the window; **Ctrl+Shift+P** plays the last played one
   again.
@@ -317,27 +310,59 @@ not synced between devices: each keeps what it heard or caught up on.
   in the same conversation after a short pause, and stops at the end.
 - Live talk always comes first: playback pauses for it and carries on
   after.
-- The context menu (Applications key or Shift+F10): play, reply by
-  talking, copy text, mark unheard, delete from this device, clear the
-  conversation's history.
+- The context menu (Applications key or Shift+F10): play, reply in text,
+  reply by talking, copy text, mark unheard, delete from this device, clear
+  the conversation's history.
 - Items from the server not fetched yet show as "not downloaded"; Enter
   downloads and plays them.
 
 The terminal client gets `history [NAME]`, `missed`, and `play [NAME]`.
 
-## Federation
+## Storage and retention
 
-Following XMPP rather than Matrix: once servers talk to each other, each
-person's own server stores text and missed voice for its own users. A
-server never holds history for people who are not its users, each
-person's retention is set by an operator they chose, and deleting happens
-on servers they trust. Each server records the turns its users missed as
-it relays them.
+### Who stores
 
-Message keys are not backed up to the server (Matrix's key backup):
-history reads only on devices that were in the conversation at the time,
-for the window. That keeps forward secrecy, at the cost of history on a
-brand new device.
+Each person's own server stores history for its own users, as XMPP does
+and Matrix does not. A server keeps one copy of a conversation's items for
+all of its users in it, and gives each of them only what their own
+settings allow. Today there is one server, so that is one copy per room.
+Once servers talk to each other, a server with users in a conversation
+hosted elsewhere records what it relays to them, and no server holds
+history for people who are not its users. Each person's history is then
+kept, and deleted, by an operator they chose.
+
+Message keys are not backed up to the server (as Matrix's key backup
+does): history reads only on devices that were in the conversation at the
+time. That keeps forward secrecy, at the cost of history on a brand new
+device.
+
+### How much
+
+Text and voice are set apart, each as a number of items per conversation
+and an age, whichever is reached first. Every level can only lower what
+the one above allows, and every level can choose **none**: nothing kept,
+only what arrives live, as on IRC.
+
+1. **The server** (`[history]` in the config). The most it keeps:
+   `text_days = 30`, `text_per_conversation = 10000`, `voice_hours = 24`,
+   `voice_per_conversation = 50`, and `voice_total_mb`, a disk cap. Zero
+   is none: a server with both at zero stores nothing and is live only.
+2. **The conversation.** Channel admins set it in the signed channel
+   rules. In a private conversation either person can lower it, and the
+   lower setting holds for both, as disappearing messages do elsewhere.
+3. **The person.** "Keep for me", in the account's settings (the vault)
+   and told to the person's own server: how much of the conversations'
+   history their server keeps for them. A server keeps an item as long as
+   any of its users in the conversation still wants it, and never gives
+   anyone more than they chose.
+4. **The device.** How much each device keeps in its own history: by
+   default up to 10,000 messages and 1,000 voice turns per conversation,
+   and 200 MB in all (oldest voice first). Like the others, it can be
+   none.
+
+The apps show the setting that applies ("General keeps text 7 days, voice
+none"), so nobody has to work out the levels. Server and conversation
+settings are announced when they change.
 
 ## Mute
 
@@ -345,6 +370,56 @@ Both features need a way to quiet someone: a per-conversation **Mute** for
 messages and nudges. A muted conversation's messages are still received
 and kept, but play no sound and are not spoken. Mute is kept in the
 encrypted vault, so it applies to every device of the account.
+
+## Libraries
+
+Built from libraries already in use wherever possible, plus a few new ones.
+
+In the apps:
+
+- **wxdragon** (in use): the history list as a virtual list control
+  (`ListCtrlStyle::Virtual`), so thousands of items cost nothing until
+  shown; `request_user_attention` on the window for a nudge, which flashes
+  the taskbar on Windows and sets the urgency hint on Linux; a text field
+  for writing.
+- **tts** (in use): reading messages aloud.
+- **sqlx with SQLite** (in use in the key store): the device's history,
+  with sqlx migrations.
+- **opusic-c** (in use): playing stored turns, through the same decoder as
+  live audio.
+- **jiff** (new): local times and friendly ages ("14:02", "3 hours ago").
+- **uuid** (new, v7): message ids, random and in time order.
+- **governor** (in use on the server): the app's nudge limit per person.
+- **ogg** (new, later): saving a voice turn as a standard .opus file.
+
+In the protocol:
+
+- **openmls** (in use): the per-epoch text and audio keys are its
+  exporter secrets.
+- **sframe** (in use): sealing text, as for notes and audio.
+
+On the server:
+
+- **sqlx with SQLite** (in use): stored items, voice as blobs, with
+  migrations.
+- **governor** (in use): limits on messages, nudges and history requests.
+- **bytes** (in use): recordings, shared with what is relayed.
+
+For federation:
+
+- **httpsig-hyper** (new): servers sign their requests to each other
+  with HTTP Message Signatures (RFC 9421), under Ed25519 keys published at
+  `/.well-known/heimdall`. Mutual TLS with ordinary certificates is out:
+  Let's Encrypt stopped issuing certificates for TLS client
+  authentication in 2026.
+- **reqwest and axum** (in use): the requests themselves.
+- **openmls** (in use): conversations across servers are the same MLS
+  groups. MIMI, the IETF's design for MLS across providers, has no Rust
+  library yet; its design, and Phoenix (a Rust federation on OpenMLS), are
+  the references.
+
+Written by hand only where a library would be larger than the code: the
+padding of text to 256-byte steps, and the sweeps (a timer and a delete).
 
 ## Order of work
 
@@ -354,28 +429,30 @@ encrypted vault, so it applies to every device of the account.
    device's own history of voice and text (with its limits), and the text
    note kind, sending and receiving. Useful on its own: turns heard live
    can be played again.
-3. **Stored history and catch-up.** The new room messages, server storage
-   and retention, sequence numbers, and per-epoch text keys.
-4. **Missed voice.** Recording, the `[history]` voice settings, `Missed`
-   and `FetchTurn`, keys kept by time, the history path, and missed turns
-   in the history list. Much of it is shared with phase 3.
+3. **Stored history and catch-up.** The new room messages, server storage,
+   the `[history]` settings and the retention levels, sequence numbers,
+   and per-epoch text keys.
+4. **Missed voice.** Recording, `Missed` and `FetchTurn`, keys kept by
+   time, the history path, and missed turns in the history list. Much of
+   it is shared with phase 3.
 5. **Moderation and mute.** Removing messages and turns, and muting
    conversations.
 
 ## Questions to decide
 
-1. Server-stored history (recommended, 30 days by default) or live-only
-   messages?
-2. If stored: keep per-epoch text keys so offline devices can read
-   everything (option 1), or accept undecryptable gaps (option 2)?
-3. Nudges in channels: never, admins only, or anyone, rate limited?
-4. Should incoming messages be read aloud by default only for the selected
+1. Where text is stored: keep per-epoch text keys so offline devices can
+   read everything (option 1), or accept undecryptable gaps (option 2)?
+2. Nudges in channels: never, admins only, or anyone, rate limited?
+3. Should incoming messages be read aloud by default only for the selected
    conversation (recommended), or always?
 
 Decided:
 
-- Text and voice: the mixed option, text kept on the server for 30 days
-  and voice for 24 hours (at most 50 turns per conversation), the most
-  set by each server's operator.
+- Text and voice: text kept on the server for 30 days and voice for 24
+  hours (at most 50 turns per conversation) by default. Every level
+  (server, conversation, person, device) can keep less, down to none, as
+  on IRC.
+- Each person's own server stores for its users; message keys are not
+  backed up to the server.
 - Missed voice is played by hand, from the history list.
 - Each device keeps its own history of voice and text.
