@@ -2,10 +2,9 @@
 
 use ed25519_dalek::{Signer, SigningKey};
 use heimdall_proto::keys::room_proof_message;
-use hkdf::Hkdf;
-use sha2::Sha256;
+use zeroize::Zeroizing;
 
-use crate::account::{open, random32, seal};
+use crate::account::{derive, open, random32, seal};
 
 /// A room's key. Its id, its auth key and its wrapping key all come from it.
 /// Wiped from memory when dropped.
@@ -37,7 +36,7 @@ impl RoomKey {
         RoomKey(heimdall_proto::channel_room_key(name, domain))
     }
 
-    fn part(&self, label: &str) -> [u8; 32] {
+    fn part(&self, label: &str) -> Zeroizing<[u8; 32]> {
         derive(&self.0, label)
     }
 
@@ -117,7 +116,7 @@ pub struct ChannelAdmin(SigningKey);
 
 impl ChannelAdmin {
     pub fn generate() -> ChannelAdmin {
-        ChannelAdmin(SigningKey::from_bytes(&random32()))
+        ChannelAdmin(SigningKey::from_bytes(&Zeroizing::new(random32())))
     }
 
     pub fn from_bytes(bytes: &[u8; 32]) -> ChannelAdmin {
@@ -176,14 +175,6 @@ impl std::fmt::Debug for ChannelAdmin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("ChannelAdmin(..)")
     }
-}
-
-fn derive(secret: &[u8], label: &str) -> [u8; 32] {
-    let mut out = [0u8; 32];
-    Hkdf::<Sha256>::new(None, secret)
-        .expand(label.as_bytes(), &mut out)
-        .expect("32 bytes is a valid length");
-    out
 }
 
 #[cfg(test)]
