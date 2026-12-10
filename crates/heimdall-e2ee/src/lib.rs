@@ -98,6 +98,8 @@ const NOTE_BINDING: &[u8] = b"heimdall note";
 const TEXT_BINDING: &[u8] = b"heimdall text";
 /// What a channel's sealed welcome message is bound to.
 const WELCOME_BINDING: &[u8] = b"heimdall welcome";
+/// What a channel's sealed move note is bound to.
+const MOVE_BINDING: &[u8] = b"heimdall move";
 
 /// The label text keys are exported from each epoch with. Text has keys of
 /// its own, apart from audio and notes, so they can be kept for as long as
@@ -1892,6 +1894,22 @@ impl Device {
     /// channel's signed rules.
     pub fn open_welcome(&mut self, room: &str, epoch: u64, data: &[u8]) -> Option<Vec<u8>> {
         self.open_kept(room, epoch, Kind::Text, WELCOME_BINDING, data, true)
+            .map(|o| o.payload)
+    }
+
+    /// Seals a channel's move note ([`heimdall_proto::MoveNote`]) with the
+    /// room's current text key, for the group as it is now. Returns the
+    /// epoch and the sealed bytes.
+    pub fn seal_move(&mut self, room: &str, payload: &[u8]) -> anyhow::Result<(u64, Vec<u8>)> {
+        let epoch = self.epoch(room).ok_or_else(|| anyhow!("not in the room"))?;
+        let sealed = self.seal_frame(room, Kind::Text, MOVE_BINDING, payload)?;
+        Ok((epoch, sealed))
+    }
+
+    /// Opens a move note sealed in `epoch`, if this device was in the group
+    /// then. The caller checks its signature.
+    pub fn open_move(&mut self, room: &str, epoch: u64, data: &[u8]) -> Option<Vec<u8>> {
+        self.open_kept(room, epoch, Kind::Text, MOVE_BINDING, data, true)
             .map(|o| o.payload)
     }
 

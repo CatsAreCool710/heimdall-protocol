@@ -145,6 +145,13 @@ impl ChannelAdmin {
         self.0.sign(&message).to_bytes().to_vec()
     }
 
+    /// Signs moving the channel from room `from` to room `to`, for members
+    /// to check with the channel's admin key.
+    pub fn sign_move(&self, from: &str, to: &str) -> Vec<u8> {
+        let message = heimdall_proto::keys::channel_move_message(from, to);
+        self.0.sign(&message).to_bytes().to_vec()
+    }
+
     /// Hands the channel to `next`, as its handover `at`
     /// ([`heimdall_proto::moderation::ChannelState::next_handover`] of the
     /// channel's current state).

@@ -852,6 +852,13 @@ async fn stored_history_opens_after_the_group_moves_on_and_a_restart() {
         Some(b"be kind".as_slice())
     );
     assert!(kim.open_welcome(&room(), 2, &welcome).is_none());
+    // A move note likewise opens only as one.
+    let (epoch, moved) = bo.seal_move(&room(), b"elsewhere").unwrap();
+    assert_eq!(
+        kim.open_move(&room(), epoch, &moved).as_deref(),
+        Some(b"elsewhere".as_slice())
+    );
+    assert!(kim.open_welcome(&room(), epoch, &moved).is_none());
     let mut as_text = 1u64.to_be_bytes().to_vec();
     as_text.extend_from_slice(&welcome);
     assert!(kim.open_text(&room(), &as_text).is_err());

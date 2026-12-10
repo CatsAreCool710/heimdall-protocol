@@ -277,6 +277,112 @@ pub const MAX_WELCOME_CHARS: usize = 2000;
 /// Largest sealed welcome message the server keeps, in bytes.
 pub const MAX_SEALED_WELCOME: usize = 12 * 1024;
 
+/// Largest sealed move note ([`MoveNote`]), in bytes.
+pub const MAX_MOVE_NOTE: usize = 2048;
+
+/// How long the server keeps a room a channel moved away from, in days, so
+/// members who were away can still learn where it went.
+pub const MOVED_ROOM_DAYS: u64 = 90;
+
+/// Where a channel moved, sealed with the old room's keys for the members
+/// of the epoch it was sealed in ([`RoomRequest::MoveChannel`]): the new
+/// room's key, signed by the channel's admin key
+/// ([`keys::channel_move_message`]), so neither the server nor a member who
+/// is not an admin can send the channel elsewhere.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MoveNote {
+    #[serde(with = "serde_with::As::<B64>")]
+    pub key: Vec<u8>,
+    pub room: String,
+    #[serde(with = "serde_with::As::<B64>")]
+    pub signature: Vec<u8>,
+}
+
+impl std::fmt::Debug for MoveNote {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MoveNote")
+            .field("room", &self.room)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A link that adds a channel: its server's domain, its name, and for an
+/// invite-only channel its key. Anyone holding a link to an invite-only
+/// channel can join it until the channel moves to a new key.
+///
+/// Written `heimdall://channel/DOMAIN/NAME`, with `#KEY` (base64url) for an
+/// invite-only channel. The key is in the fragment, which browsers and
+/// servers do not send on.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ChannelLink {
+    pub domain: String,
+    pub name: String,
+    pub key: Option<[u8; 32]>,
+}
+
+impl std::fmt::Debug for ChannelLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChannelLink")
+            .field("domain", &self.domain)
+            .field("name", &self.name)
+            .field("private", &self.key.is_some())
+            .finish()
+    }
+}
+
+impl std::fmt::Display for ChannelLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut url = url::Url::parse("heimdall://channel/").map_err(|_| std::fmt::Error)?;
+        url.path_segments_mut()
+            .map_err(|_| std::fmt::Error)?
+            .pop_if_empty()
+            .push(&self.domain)
+            .push(&self.name);
+        if let Some(key) = &self.key {
+            url.set_fragment(Some(&to_b64(key)));
+        }
+        f.write_str(url.as_str())
+    }
+}
+
+impl std::str::FromStr for ChannelLink {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<ChannelLink, String> {
+        let bad = || "That is not a Heimdall channel link.".to_string();
+        let url = url::Url::parse(s.trim()).map_err(|_| bad())?;
+        if url.scheme() != "heimdall" || url.host_str() != Some("channel") {
+            return Err(bad());
+        }
+        let parts: Vec<String> = url
+            .path_segments()
+            .ok_or_else(bad)?
+            .map(|p| {
+                url::form_urlencoded::parse(format!("x={p}").as_bytes())
+                    .next()
+                    .map(|(_, v)| v.into_owned())
+                    .unwrap_or_default()
+            })
+            .collect();
+        let [domain, name] = parts.as_slice() else {
+            return Err(bad());
+        };
+        let (domain, name) = (domain.trim().to_lowercase(), name.trim().to_string());
+        if domain.is_empty() || name.is_empty() {
+            return Err(bad());
+        }
+        let key = match url.fragment() {
+            None | Some("") => None,
+            Some(f) => Some(
+                from_b64(f)
+                    .and_then(|k| <[u8; 32]>::try_from(k).ok())
+                    .ok_or_else(bad)?,
+            ),
+        };
+        Ok(ChannelLink { domain, name, key })
+    }
+}
+
 /// A channel's welcome message, as its admins wrote it: sealed with the
 /// channel's keys for members ([`RoomRequest::SetWelcome`]), and pinned by
 /// the SHA-256 of its JSON in the channel's signed rules. The nonce keeps
@@ -866,6 +972,31 @@ pub enum RoomRequest {
         )]
         admin: Option<Vec<u8>>,
     },
+    /// Move a channel from `room` to `new_room`, a room not made yet whose
+    /// key is new: to shut out someone banned who still holds the old key,
+    /// or to make the channel invite-only (`name` none) or public (`name`
+    /// its name, `new_room` the room that name gives). `auth_key` is the new
+    /// room's; `policy` the channel's rules for it, signed by the current
+    /// admin key; `signature` the admin key's over action `move NEW_ROOM`.
+    /// `data` is a [`MoveNote`] sealed with `room`'s keys of `epoch`, its
+    /// current one, so only members of the group then can read it. The
+    /// server moves the channel (its admin key, rules and bans) to the new
+    /// room, keeps the old one for [`MOVED_ROOM_DAYS`] only to say where it
+    /// went, and sends [`RoomEvent::Moved`] to it.
+    MoveChannel {
+        room: String,
+        new_room: String,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        auth_key: Vec<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        policy: moderation::SignedPolicy,
+        epoch: u64,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        data: Vec<u8>,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        signature: Vec<u8>,
+    },
     /// Leave a sealed note in an account's inbox.
     Deliver {
         to: String,
@@ -1257,6 +1388,16 @@ pub enum RoomEvent {
         room: String,
         turn: TurnInfo,
     },
+    /// The channel in `room` moved to `new_room`: `data` is its
+    /// [`MoveNote`], sealed with the room's keys of `epoch`. Sent to the
+    /// room when it moves, and after `Opened` to anyone who opens it later.
+    Moved {
+        room: String,
+        new_room: String,
+        epoch: u64,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        data: Vec<u8>,
+    },
     /// Answer to `PrivateChannelCreate`: the invite-only channel is made.
     PrivateChannel {
         room: String,
@@ -1639,6 +1780,41 @@ pub fn is_echo(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn channel_links_round_trip() {
+        let public = ChannelLink {
+            domain: "example.org".into(),
+            name: "Book club / news".into(),
+            key: None,
+        };
+        let text = public.to_string();
+        assert!(
+            text.starts_with("heimdall://channel/example.org/"),
+            "{text}"
+        );
+        assert_eq!(text.parse::<ChannelLink>().unwrap(), public);
+
+        let private = ChannelLink {
+            key: Some([7; 32]),
+            ..public
+        };
+        let text = private.to_string();
+        assert!(text.contains('#'), "{text}");
+        assert_eq!(text.parse::<ChannelLink>().unwrap(), private);
+        // The key is not shown in logs.
+        assert!(!format!("{private:?}").contains(&to_b64(&[7; 32])));
+
+        for bad in [
+            "https://example.org/x",
+            "heimdall://channel/example.org",
+            "heimdall://channel/example.org/x#short",
+            "heimdall://contact/example.org/x",
+        ] {
+            assert!(bad.parse::<ChannelLink>().is_err(), "{bad}");
+        }
+    }
+
     use super::*;
 
     #[test]

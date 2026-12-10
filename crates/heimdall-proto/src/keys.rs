@@ -175,6 +175,18 @@ pub fn item_removal_message(room: &str, uid: &str) -> Vec<u8> {
     .concat()
 }
 
+/// What a channel's admin key signs to move the channel from room `from`
+/// to room `to`, for members to check wherever it reaches them.
+pub fn channel_move_message(from: &str, to: &str) -> Vec<u8> {
+    [
+        b"heimdall channel move v1\0".as_slice(),
+        from.as_bytes(),
+        b"\0",
+        to.as_bytes(),
+    ]
+    .concat()
+}
+
 /// HKDF-SHA256 with no salt.
 pub fn derive(secret: &[u8], label: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
