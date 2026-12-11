@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "Heimdall's password login: OPAQUE (RFC 9807) with one cipher suite for the server, the apps and the web pages"
 
 [dependencies]

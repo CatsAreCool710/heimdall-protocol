@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "Names the build a Heimdall server or app is made from: its version, commit and protocol commit, for build scripts"
 
 [dependencies]
