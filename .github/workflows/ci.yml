@@ -31,6 +31,23 @@ jobs:
       - run: scripts/check.sh
         shell: bash
 
+  source:
+    name: Source release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The commit date stamps the archive's files.
+          fetch-depth: 1
+      - run: scripts/source-archive.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: heimdall-protocol-source
+          path: |
+            dist/*-src.tar.gz
+            dist/*-src.tar.gz.sha256
+          if-no-files-found: error
+
   msrv:
     name: Oldest supported Rust (1.91)
     runs-on: ubuntu-latest
@@ -58,3 +75,20 @@ jobs:
         with:
           submodules: recursive
       - uses: EmbarkStudios/cargo-deny-action@v2
+
+  hygiene:
+    name: Secrets, scripts and workflows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The whole history, so gitleaks checks every commit.
+          fetch-depth: 0
+      - name: Secrets (gitleaks, every commit)
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Shell scripts and hooks (shellcheck)
+        run: shellcheck scripts/*.sh .githooks/*
+      - name: Workflows (actionlint)
+        run: docker run --rm -v "$PWD:/repo" --workdir /repo rhysd/actionlint:1.7.7 -color
