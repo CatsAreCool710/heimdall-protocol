@@ -333,6 +333,12 @@ pub fn is_item_id(id: &str) -> bool {
 /// Longest announcement or message of the day, in characters.
 pub const MAX_ANNOUNCEMENT_CHARS: usize = 2000;
 
+/// Longest reason given for a planned restart, in characters.
+pub const MAX_RESTART_REASON_CHARS: usize = 200;
+
+/// Furthest ahead a restart can be planned, in seconds: a week.
+pub const MAX_RESTART_PLAN_SECONDS: u32 = 7 * 86_400;
+
 /// Most stored items one `History` or `Missed` answer holds.
 pub const MAX_HISTORY_BATCH: u32 = 200;
 
@@ -883,6 +889,19 @@ pub enum ServerMessage {
     Restarting {
         seconds: u32,
     },
+    /// The server's admins plan to restart it in about `seconds`: sent
+    /// when they plan it, again as it comes closer (ten minutes, one
+    /// minute and ten seconds before), and at login while one is planned.
+    /// `reason` is what the admins said, if anything; it comes from the
+    /// server, not end-to-end encrypted. When the time comes the server
+    /// stops as usual, with [`ServerMessage::Restarting`].
+    RestartPlanned {
+        seconds: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// The planned restart was called off.
+    RestartCancelled,
     /// This connection's server admin rights changed while it was logged
     /// in (an admin gave or took them). Offer administration, or stop.
     AdminChanged {
@@ -1253,6 +1272,12 @@ impl std::fmt::Debug for ServerMessage {
                 .debug_struct("Restarting")
                 .field("seconds", seconds)
                 .finish(),
+            ServerMessage::RestartPlanned { seconds, reason } => f
+                .debug_struct("RestartPlanned")
+                .field("seconds", seconds)
+                .field("reason", reason)
+                .finish(),
+            ServerMessage::RestartCancelled => f.write_str("RestartCancelled"),
             ServerMessage::AdminChanged { admin } => f
                 .debug_struct("AdminChanged")
                 .field("admin", admin)
@@ -1968,6 +1993,17 @@ pub enum AdminRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         motd: Option<String>,
     },
+    /// Restart the server in `seconds` (at least ten, at most
+    /// [`MAX_RESTART_PLAN_SECONDS`]), telling everyone now and as it comes
+    /// closer ([`ServerMessage::RestartPlanned`]). Replaces a restart
+    /// already planned.
+    PlanRestart {
+        seconds: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// Call off the planned restart.
+    CancelRestart,
 }
 
 /// A sign-up waiting for approval.
@@ -2550,6 +2586,35 @@ mod tests {
         assert_eq!(msg.to_json(), r#"{"type":"restarting","seconds":10}"#);
         assert_eq!(ServerMessage::from_json(&msg.to_json()).unwrap(), msg);
         assert_eq!(format!("{msg:?}"), "Restarting { seconds: 10 }");
+    }
+
+    #[test]
+    fn planned_restart_json_shape() {
+        let msg = ServerMessage::RestartPlanned {
+            seconds: 300,
+            reason: Some("updating".into()),
+        };
+        assert_eq!(
+            msg.to_json(),
+            r#"{"type":"restart_planned","seconds":300,"reason":"updating"}"#
+        );
+        assert_eq!(ServerMessage::from_json(&msg.to_json()).unwrap(), msg);
+        let bare = ServerMessage::RestartPlanned {
+            seconds: 60,
+            reason: None,
+        };
+        assert_eq!(bare.to_json(), r#"{"type":"restart_planned","seconds":60}"#);
+        assert_eq!(
+            ServerMessage::RestartCancelled.to_json(),
+            r#"{"type":"restart_cancelled"}"#
+        );
+        let plan = ClientMessage::Admin(AdminRequest::PlanRestart {
+            seconds: 300,
+            reason: None,
+        });
+        assert_eq!(ClientMessage::from_json(&plan.to_json()).unwrap(), plan);
+        let cancel = ClientMessage::Admin(AdminRequest::CancelRestart);
+        assert_eq!(ClientMessage::from_json(&cancel.to_json()).unwrap(), cancel);
     }
 
     #[test]

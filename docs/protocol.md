@@ -127,6 +127,30 @@ challenge that opens rooms.
 
 ## When the server stops
 
+### A restart planned ahead
+
+A server's admins can plan a restart ahead (an admin request,
+`plan_restart`, or the server's own command line), so people can finish
+what they are saying. Every connection is told:
+
+```json
+{"type":"restart_planned","seconds":300,"reason":"updating"}
+```
+
+`seconds` is how long until the restart; `reason`, if there is one, is
+what the admins wrote, from the server and not end-to-end encrypted. It
+comes when the restart is planned, again ten minutes, one minute and ten
+seconds before, and at login while one is planned. A newer one replaces
+the last. If the admins call it off (`cancel_restart`):
+
+```json
+{"type":"restart_cancelled"}
+```
+
+When the time comes, the server stops as below and is started again.
+
+### Stopping
+
 A server that is stopped on purpose (to be restarted or updated) tells
 every connection first:
 
@@ -167,8 +191,8 @@ These are the groups of messages in `ClientMessage` (client to server) and
 | Echo | The built-in test contact, `Echo`, which plays a turn back (`echo_start`, `echo_end`). |
 | Push | UnifiedPush or Web Push subscriptions for phones that are not connected (`push_subscribe`, `push_unsubscribe`). |
 | Server invitations | Codes that let someone sign up (`invite`: create, list, revoke). |
-| Administration | For server admins (`admin`): the sign-up setting and requests, disabling and enabling accounts, announcements and the message of the day. |
-| From the server | Announcements, the message of the day, notices, errors, and `restarting` (below). |
+| Administration | For server admins (`admin`): the sign-up setting and requests, disabling and enabling accounts, announcements, the message of the day, and planning or calling off a restart. |
+| From the server | Announcements, the message of the day, notices, errors, a planned restart, and `restarting` (below). |
 
 ### Rooms
 
