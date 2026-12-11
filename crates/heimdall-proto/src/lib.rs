@@ -165,6 +165,10 @@ pub struct ChannelInfo {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactInfo {
     pub name: String,
+    /// Their full address, name@domain, as shown to people; `name` is how
+    /// commands name them.
+    #[serde(default)]
+    pub address: String,
     /// The name they chose to be shown by, from their encrypted profile,
     /// once they shared it. Their address stays how they are reached.
     #[serde(default, skip_serializing_if = "Option::is_none")]
