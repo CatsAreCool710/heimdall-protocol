@@ -2410,11 +2410,25 @@ impl ServerSettings {
         if let Some(v) = change.talk_seconds {
             next.talk_seconds = v;
         }
-        if let Some(v) = change.history {
-            next.history = v;
+        let h = &mut next.history;
+        for (to, v) in [
+            (&mut h.text_days, change.text_days),
+            (&mut h.text_count, change.text_count),
+            (&mut h.voice_hours, change.voice_hours),
+            (&mut h.voice_count, change.voice_count),
+        ] {
+            if let Some(v) = v {
+                *to = v;
+            }
         }
-        if let Some(v) = change.invites {
-            next.invites = v;
+        if let Some(v) = change.members_invite {
+            next.invites.members = v;
+        }
+        if let Some(v) = change.invite_days {
+            next.invites.days = v;
+        }
+        if let Some(v) = change.invites_per_member {
+            next.invites.per_member = v;
         }
         if let Some(v) = change.announcement_days {
             next.announcement_days = v;
@@ -2435,11 +2449,38 @@ pub struct SettingsChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub talk_seconds: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history: Option<Retention>,
+    pub text_days: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub invites: Option<InviteRules>,
+    pub text_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_hours: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members_invite: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invite_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invites_per_member: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announcement_days: Option<u32>,
+}
+
+impl SettingsChange {
+    /// Whether it changes any of the history kept.
+    pub fn history(&self) -> bool {
+        self.text_days.is_some()
+            || self.text_count.is_some()
+            || self.voice_hours.is_some()
+            || self.voice_count.is_some()
+    }
+
+    /// Whether it changes any of the invitation rules.
+    pub fn invites(&self) -> bool {
+        self.members_invite.is_some()
+            || self.invite_days.is_some()
+            || self.invites_per_member.is_some()
+    }
 }
 
 /// A sign-up waiting for approval.
@@ -2838,6 +2879,14 @@ mod settings_tests {
             })
             .unwrap();
         assert_eq!(unnamed.name, None);
+        let voice = now
+            .changed(&SettingsChange {
+                voice_hours: Some(48),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(voice.history.voice_hours, 48);
+        assert_eq!(voice.history.text_days, now.history.text_days);
         for bad in [
             SettingsChange {
                 talk_seconds: Some(601),
@@ -2852,10 +2901,7 @@ mod settings_tests {
                 ..Default::default()
             },
             SettingsChange {
-                history: Some(Retention {
-                    voice_hours: MOST_VOICE_HOURS + 1,
-                    ..Retention::NONE
-                }),
+                voice_hours: Some(MOST_VOICE_HOURS + 1),
                 ..Default::default()
             },
         ] {
