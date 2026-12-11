@@ -26,8 +26,8 @@
 //! in. The first time a member sees a channel it takes the chain it is
 //! given, as it takes a contact's key the first time.
 //!
-//! The server enforces what it can see: the longest turn, an admin taking
-//! the floor, and putting a connection out of a room. Bans are enforced by
+//! The server enforces what it can see: the talk time limit, a staff
+//! member interrupting whoever is talking, and putting a connection out of a room. Bans are enforced by
 //! the members: each takes anyone banned out of the encrypted group, so
 //! they hear nothing more, and holds audio while such a member is in it.
 
@@ -47,7 +47,7 @@ pub struct Policy {
     /// count, so an admin who was taken off cannot sign new ones.
     #[serde(default)]
     pub roster: u64,
-    /// The longest turn, in seconds; 0 for the server's.
+    /// The talk time limit, in seconds; 0 for the server's.
     #[serde(default)]
     pub talk_limit: u32,
     /// Banned addresses.
@@ -236,7 +236,7 @@ pub enum Level {
     /// Puts a connection out of the room, deletes a message or turn, and
     /// talks over someone.
     Moderator,
-    /// That, and bans, the channel's settings (longest turn, history,
+    /// That, and bans, the channel's settings (talk time limit, history,
     /// voice quality, welcome), and choosing its moderators.
     Admin,
     /// Everything: choosing its admins and owners, moving it (to make it

@@ -108,7 +108,7 @@ pub const FRAME_SAMPLES: usize = (SAMPLE_RATE / 1000 * FRAME_MS) as usize;
 pub const MAX_AUDIO_PAYLOAD: usize = 1500;
 /// The server ends a talk turn after this long by default.
 pub const DEFAULT_TALK_SECONDS: u64 = 60;
-/// The longest turn a server's owners may allow: ten minutes.
+/// The longest talk time limit a server's owners may allow: ten minutes.
 pub const MOST_TALK_SECONDS: u64 = 600;
 
 /// Longest name a server's owners may give it, in characters.
@@ -412,7 +412,7 @@ pub struct Retention {
     pub text_count: u32,
     /// Hours voice turns are kept.
     pub voice_hours: u32,
-    /// Most voice turns kept per conversation.
+    /// Most voice messages kept per conversation.
     pub voice_count: u32,
 }
 
@@ -1687,7 +1687,7 @@ pub enum RoomRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         roster: Option<moderation::SignedRoster>,
         /// Its first rules, signed by the creator under that roster, so
-        /// it starts with them: its longest turn, history and welcome.
+        /// it starts with them: its talk time limit, history and welcome.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rules: Option<moderation::SignedPolicy>,
     },
@@ -2013,7 +2013,7 @@ pub enum RoomEvent {
         sub: u32,
         exists: bool,
         others: Vec<u32>,
-        /// The longest turn here, in seconds.
+        /// The talk time limit here, in seconds.
         #[serde(default)]
         talk_limit: u32,
         /// For a channel: its admins and rules.
@@ -2590,7 +2590,7 @@ pub struct ServerSettings {
     pub name: Option<String>,
     /// Who may create an account.
     pub signups: SignupMode,
-    /// The longest turn anywhere, in seconds, from 1 to
+    /// The talk time limit for the whole server, in seconds, from 1 to
     /// [`MOST_TALK_SECONDS`]. Channels may set shorter ones.
     pub talk_seconds: u32,
     /// The most history kept for those who were away. Lowering it
@@ -2624,7 +2624,7 @@ pub const MOST_TEXT_DAYS: u32 = 3650;
 pub const MOST_VOICE_HOURS: u32 = 8760;
 /// Most text messages kept per conversation.
 pub const MOST_TEXT_COUNT: u32 = 1_000_000;
-/// Most voice turns kept per conversation.
+/// Most voice messages kept per conversation.
 pub const MOST_VOICE_COUNT: u32 = 100_000;
 
 impl ServerSettings {
@@ -2632,7 +2632,7 @@ impl ServerSettings {
     pub fn check(&self) -> Result<(), String> {
         if !(1..=MOST_TALK_SECONDS as u32).contains(&self.talk_seconds) {
             return Err(format!(
-                "the longest turn can be from 1 second to {}",
+                "the talk time limit can be from 1 second to {}",
                 duration_words(MOST_TALK_SECONDS as u32)
             ));
         }
@@ -2643,19 +2643,19 @@ impl ServerSettings {
             || h.voice_count > MOST_VOICE_COUNT
         {
             return Err(format!(
-                "history can be kept at most {MOST_TEXT_DAYS} days and {MOST_TEXT_COUNT} messages a conversation for text, {MOST_VOICE_HOURS} hours and {MOST_VOICE_COUNT} turns for voice"
+                "history can be kept at most {MOST_TEXT_DAYS} days and {MOST_TEXT_COUNT} messages a conversation for text, {MOST_VOICE_HOURS} hours and {MOST_VOICE_COUNT} voice messages a conversation for voice"
             ));
         }
         if !(1..=MAX_INVITE_DAYS).contains(&self.invites.days) {
             return Err(format!(
-                "an invitation can last from 1 to {MAX_INVITE_DAYS} days"
+                "an invite can last from 1 to {MAX_INVITE_DAYS} days"
             ));
         }
         if self.invites.per_member > 1000 {
-            return Err("a member can have at most 1000 invitations waiting".into());
+            return Err("a member can have at most 1000 unused invites".into());
         }
         if !(1..=365).contains(&self.announcement_days) {
-            return Err("announcements can wait from 1 to 365 days".into());
+            return Err("announcements can be kept from 1 to 365 days".into());
         }
         if let Some(name) = &self.name
             && server_name(name)? != Some(name.clone())
