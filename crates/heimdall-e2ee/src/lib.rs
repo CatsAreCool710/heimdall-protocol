@@ -452,14 +452,13 @@ fn block<F: std::future::Future>(task: F) -> F::Output {
 }
 
 /// The id of the group a room uses now, as this device last joined or made
-/// it. Groups from before group ids were random use the room id itself.
-fn current_group_id(conn: &mut SqliteConnection, room: &str) -> GroupId {
+/// it, if any.
+fn current_group_id(conn: &mut SqliteConnection, room: &str) -> Option<GroupId> {
     block(get(conn, &format!("group:{room}")))
         .ok()
         .flatten()
         .and_then(|text| unhex(&text))
         .map(|id| GroupId::from_slice(&id))
-        .unwrap_or_else(|| GroupId::from_slice(room.as_bytes()))
 }
 
 /// Notes that the room now uses group `id`, which the server took.
@@ -1000,11 +999,10 @@ fn new_group_id(room: &str, crypto: &RustCrypto) -> anyhow::Result<GroupId> {
     ))
 }
 
-/// Whether `id` is one of the room's groups: made by [`new_group_id`], or
-/// the room id itself as groups made before had.
+/// Whether `id` is one of the room's groups, made by [`new_group_id`].
 fn is_room_group(room: &str, id: &GroupId) -> bool {
     let (id, room) = (id.as_slice(), room.as_bytes());
-    id == room || (id.len() == room.len() + 17 && id.starts_with(room) && id[room.len()] == 0)
+    id.len() == room.len() + 17 && id.starts_with(room) && id[room.len()] == 0
 }
 
 fn create_config() -> MlsGroupCreateConfig {
@@ -1798,7 +1796,7 @@ impl Device {
             // A group made or joined in an earlier run that the server never
             // confirmed is not the room's: the room keeps the group it had.
             drop_unconfirmed(conn, room);
-            let id = current_group_id(conn, room);
+            let id = current_group_id(conn, room)?;
             let provider = Provider::new(conn, crypto);
             let mut mls = MlsGroup::load(&provider.storage, &id).ok().flatten()?;
             // A change of ours that was never answered (the app stopped):
@@ -2012,7 +2010,7 @@ impl Device {
         }
         self.ready_to_join()?;
         self.discard_unconfirmed(&id);
-        if current_group_id(&mut self.conn, &id) == group {
+        if current_group_id(&mut self.conn, &id).as_ref() == Some(&group) {
             // Our copy of this same group is no good and is replaced, as
             // the two share the group's place in the key store: but only
             // by one that works, so it is tried on a throwaway store first.
@@ -2202,8 +2200,9 @@ impl Device {
             }
             Some(Pending::Create | Pending::Join) => {
                 let new = g.mls.group_id().clone();
-                let old = current_group_id(conn, room);
-                if old != new {
+                if let Some(old) = current_group_id(conn, room)
+                    && old != new
+                {
                     let stored = MlsGroup::load(&Storage::new(conn), &old).ok().flatten();
                     if let Some(mut before) = stored {
                         delete_group(conn, &mut before);

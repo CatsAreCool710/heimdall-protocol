@@ -649,6 +649,21 @@ async fn one_member_cannot_flood_the_key_store_with_key_ids() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_group_named_by_the_room_id_alone_is_not_the_rooms() {
+    let mut accounts = Accounts::default();
+    let mut maker = accounts.device("sam@example.org").await;
+    let (epoch, info) = forged_info(
+        &mut maker,
+        GroupId::from_slice(room().as_bytes()),
+        &room(),
+        0,
+    );
+    let mut bo = accounts.device("bo@example.org").await;
+    let err = bo.join(&lobby(), epoch, &info).unwrap_err();
+    assert!(err.to_string().contains("another group"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn commits_that_add_someone_are_refused() {
     let (mut accounts, mut server) = (Accounts::default(), Server::default());
     let mut kim = started(&mut accounts, &mut server, "kim@example.org").await;
