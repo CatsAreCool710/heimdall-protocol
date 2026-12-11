@@ -159,6 +159,11 @@ pub struct ChannelInfo {
     /// the app's own setting for every conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_aloud: Option<bool>,
+    /// How loud its voices play, in percent, on this account: `None` is
+    /// as they come (100). For a contact it is their voice everywhere,
+    /// channels included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<u16>,
 }
 
 /// A person in your contact list.
@@ -200,6 +205,11 @@ pub struct ContactInfo {
     /// the app's own setting for every conversation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_aloud: Option<bool>,
+    /// How loud its voices play, in percent, on this account: `None` is
+    /// as they come (100). For a contact it is their voice everywhere,
+    /// channels included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume: Option<u16>,
 }
 
 /// How available someone is. Set by the person (or their app, say after
@@ -336,6 +346,9 @@ pub fn is_item_id(id: &str) -> bool {
 
 /// Longest announcement or message of the day, in characters.
 pub const MAX_ANNOUNCEMENT_CHARS: usize = 2000;
+
+/// The loudest a conversation or a person can be set to play, in percent.
+pub const MAX_VOLUME: u16 = 200;
 
 /// Longest reason given for a planned restart, in characters.
 pub const MAX_RESTART_REASON_CHARS: usize = 200;
