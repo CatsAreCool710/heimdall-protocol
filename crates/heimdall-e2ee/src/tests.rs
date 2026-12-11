@@ -622,6 +622,33 @@ async fn a_made_up_group_info_does_not_bar_the_real_group() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn one_member_cannot_flood_the_key_store_with_key_ids() {
+    let (mut accounts, mut server) = (Accounts::default(), Server::default());
+    let mut kim = started(&mut accounts, &mut server, "kim@example.org").await;
+    let mut bo = accounts.device("bo@example.org").await;
+    join(&mut server, &mut bo);
+    server.catch_up(&mut kim);
+    // Each run of Kim's app has its own key id; so does a made-up one.
+    let run = |kim: &mut Device, n: u64| {
+        kim.session = run_context(n, n);
+        kim.groups.get_mut(&room()).unwrap().send_keys = [None, None];
+        kim.encrypt(&room(), b"note").unwrap()
+    };
+    for n in 0..MAX_KEYS_PER_SENDER as u64 {
+        let frame = run(&mut kim, n);
+        assert!(bo.decrypt(&room(), &frame).is_ok(), "run {n}");
+    }
+    let frame = run(&mut kim, 1000);
+    assert!(bo.decrypt(&room(), &frame).is_err());
+    // Keys already heard still open.
+    let frame = run(&mut kim, 3);
+    assert!(bo.decrypt(&room(), &frame).is_ok());
+    // A stored turn said to be from the last epoch there is opens nothing,
+    // rather than counting past it.
+    assert!(bo.open_stored_note(&room(), u64::MAX, &frame).is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn commits_that_add_someone_are_refused() {
     let (mut accounts, mut server) = (Accounts::default(), Server::default());
     let mut kim = started(&mut accounts, &mut server, "kim@example.org").await;

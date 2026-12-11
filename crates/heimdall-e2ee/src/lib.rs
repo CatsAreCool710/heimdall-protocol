@@ -218,6 +218,12 @@ const OLD_EPOCHS: usize = 2;
 /// key store as well, so dropping one from memory lets nothing replay.
 const MAX_RECEIVE_KEYS: usize = 256;
 
+/// Most audio keys one place in the group is heard with in one epoch. A
+/// device has one for audio and one for notes in each run of its app, so
+/// this is many restarts; without a limit, any member could send frames
+/// under made-up key ids, each one a new row in the key store.
+const MAX_KEYS_PER_SENDER: usize = 64;
+
 /// How long a member's place in a group is valid without being renewed.
 /// Long, because devices join without anyone online to renew them, and
 /// joins skip the check anyway.
@@ -586,6 +592,26 @@ fn heard(
     Ok(counter.map(|c| c as u64))
 }
 
+/// How many audio keys of place `leaf` in the group frames were opened
+/// with in `epoch`, from the key store.
+fn keys_heard_from(
+    conn: &mut SqliteConnection,
+    group: &str,
+    epoch: u64,
+    leaf: u64,
+) -> anyhow::Result<usize> {
+    let ids: Vec<i64> = block(
+        sqlx::query_scalar("SELECT key_id FROM heimdall_frames WHERE grp = ? AND epoch = ?")
+            .bind(group)
+            .bind(epoch as i64)
+            .fetch_all(conn),
+    )?;
+    Ok(ids
+        .into_iter()
+        .filter(|id| MlsKeyId::from_key_id(*id as u64, key_id_bits()).member_index() == leaf)
+        .count())
+}
+
 /// Keeps the highest frame counter opened with an audio key; it never goes
 /// down. SQLite has signed integers only, so the bits are kept as they
 /// are, and counters are below 2^63.
@@ -691,7 +717,7 @@ fn archive(conn: &mut SqliteConnection, room: &str, g: &Group) {
         .bind(&grp)
         .bind(keys.epoch as i64)
         .bind(keys.notes.as_slice())
-        .bind([keys.base.as_slice(), keys.wrap.as_slice()].concat())
+        .bind(Zeroizing::new([keys.base.as_slice(), keys.wrap.as_slice()].concat()).as_slice())
         .bind(members)
         .execute(&mut *conn),
     )
@@ -2530,7 +2556,9 @@ impl Device {
         let lsb = frame_epoch(data)?;
         let before = epoch.checked_sub(u64::from((epoch as u8).wrapping_sub(lsb)));
         let ahead = u64::from(lsb.wrapping_sub(epoch as u8));
-        let after = (ahead > 0 && ahead <= MAX_EPOCHS_IN_TURN).then(|| epoch + ahead);
+        let after = (ahead > 0 && ahead <= MAX_EPOCHS_IN_TURN)
+            .then(|| epoch.checked_add(ahead))
+            .flatten();
         [before, after]
             .into_iter()
             .flatten()
@@ -2726,11 +2754,18 @@ impl Device {
                 // key store has the highest counter heard with this key
                 // before, if any, and nothing at or below it plays, as
                 // which of those were heard is not kept.
+                let floor = heard(conn, &group, epoch, key_id)?;
+                if floor.is_none()
+                    && keys_heard_from(conn, &group, epoch, mls_id.member_index())?
+                        >= MAX_KEYS_PER_SENDER
+                {
+                    return Err(anyhow!("too many keys from one place in the group").into());
+                }
                 let mut known = Received::new(
                     DecryptionKey::derive_from_mls(SFRAME, &BaseKey(&keys.base), mls_id)
                         .map_err(failed)?,
                     key_id,
-                    heard(conn, &group, epoch, key_id)?,
+                    floor,
                 );
                 let (media, newest) = known.open(&frame)?;
                 if g.receive.len() >= MAX_RECEIVE_KEYS {
@@ -2783,9 +2818,11 @@ pub struct LocalKey {
 
 impl LocalKey {
     pub fn new() -> anyhow::Result<LocalKey> {
-        let material = RustCrypto::default()
-            .random_vec(32)
-            .map_err(|e| anyhow!("no randomness: {e:?}"))?;
+        let material = Zeroizing::new(
+            RustCrypto::default()
+                .random_vec(32)
+                .map_err(|e| anyhow!("no randomness: {e:?}"))?,
+        );
         Ok(LocalKey {
             encrypt: EncryptionKey::derive_from(SFRAME, 0u64, &material)?,
             decrypt: DecryptionKey::derive_from(SFRAME, 0u64, &material)?,

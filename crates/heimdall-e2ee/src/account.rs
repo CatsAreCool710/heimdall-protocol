@@ -400,9 +400,9 @@ impl std::fmt::Debug for Invite {
 /// user to write down. With it, a device can get the account secret back
 /// from the server's sealed copy, with no other device at hand.
 pub fn recovery_key() -> Vec<String> {
-    let mut entropy = [0u8; 16];
-    rand::rngs::OsRng.fill_bytes(&mut entropy);
-    bip39::Mnemonic::from_entropy(&entropy)
+    let mut entropy = Zeroizing::new([0u8; 16]);
+    rand::rngs::OsRng.fill_bytes(entropy.as_mut());
+    bip39::Mnemonic::from_entropy(entropy.as_ref())
         .expect("16 bytes is a valid length")
         .words()
         .map(str::to_string)
@@ -412,12 +412,14 @@ pub fn recovery_key() -> Vec<String> {
 /// Reads a recovery key as typed: case, numbering, commas and extra
 /// spaces do not matter.
 fn recovery_entropy(typed: &str) -> anyhow::Result<Zeroizing<Vec<u8>>> {
-    let words: Vec<String> = typed
-        .split(|c: char| !c.is_ascii_alphabetic())
-        .filter(|w| !w.is_empty())
-        .map(str::to_lowercase)
-        .collect();
-    let mnemonic = bip39::Mnemonic::parse_normalized(&words.join(" "))
+    let words: Zeroizing<Vec<String>> = Zeroizing::new(
+        typed
+            .split(|c: char| !c.is_ascii_alphabetic())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect(),
+    );
+    let mnemonic = bip39::Mnemonic::parse_normalized(&Zeroizing::new(words.join(" ")))
         .map_err(|e| anyhow!("that is not a recovery key: {e}"))?;
     Ok(Zeroizing::new(mnemonic.to_entropy()))
 }
@@ -514,7 +516,7 @@ impl Link {
     /// Starts linking for the account `address` with `code`.
     pub fn start(address: &str, code: &str) -> Link {
         let (state, message) = Spake2::<Ed25519Group>::start_symmetric(
-            &Password::new(clean_code(code).as_bytes()),
+            &Password::new(Zeroizing::new(clean_code(code)).as_bytes()),
             &Identity::new(format!("heimdall link v1 {}", address_form(address)).as_bytes()),
         );
         Link { state, message }
