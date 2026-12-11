@@ -164,6 +164,10 @@ pub struct ChannelInfo {
     /// channels included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<u16>,
+    /// This device's own volume for it, in percent, which counts
+    /// instead of `volume` when set; `None` follows the account's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_volume: Option<u16>,
     /// Its voices are not played on this account: turns there are dropped
     /// unheard. For a contact it is their voice everywhere.
     #[serde(default)]
@@ -214,6 +218,10 @@ pub struct ContactInfo {
     /// channels included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<u16>,
+    /// This device's own volume for it, in percent, which counts
+    /// instead of `volume` when set; `None` follows the account's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_volume: Option<u16>,
     /// Its voices are not played on this account: turns there are dropped
     /// unheard. For a contact it is their voice everywhere.
     #[serde(default)]
