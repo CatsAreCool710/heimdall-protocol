@@ -105,6 +105,7 @@ impl ProfileShare {
     }
 
     /// Whether the two hold the same key, whatever their versions.
+    #[cfg(test)]
     pub fn same_key(&self, other: &ProfileShare) -> bool {
         self.key == other.key
     }

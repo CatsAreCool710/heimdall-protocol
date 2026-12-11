@@ -2198,8 +2198,14 @@ pub fn same_address(a: &str, b: &str) -> bool {
 
 /// Whether a device id is acceptable: 8 to 64 letters, digits, `-` or `_`.
 pub fn valid_key_device(id: &str) -> bool {
-    (8..=64).contains(&id.len())
-        && id
+    url_safe_of_length(id, 8..=64)
+}
+
+/// Whether `text` is `len` letters, digits, `-` or `_` (the base64url
+/// alphabet).
+fn url_safe_of_length(text: &str, len: std::ops::RangeInclusive<usize>) -> bool {
+    len.contains(&text.len())
+        && text
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
@@ -2585,10 +2591,7 @@ pub struct InviteInfo {
 /// Whether text is shaped like an invitation code: 16 to 64 base64url
 /// characters. Whether it is a valid one only the server can tell.
 pub fn valid_invite_code(code: &str) -> bool {
-    (16..=64).contains(&code.len())
-        && code
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    url_safe_of_length(code, 16..=64)
 }
 
 /// A link that opens an app's sign-up with a server invitation: the
