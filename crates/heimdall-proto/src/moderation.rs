@@ -247,13 +247,6 @@ impl Roster {
         self.admins.iter().find(|a| a.key == key)
     }
 
-    /// Whether `address` is an admin.
-    pub fn has_address(&self, address: &str) -> bool {
-        self.admins
-            .iter()
-            .any(|a| crate::same_address(&a.address, address))
-    }
-
     /// At least one admin and not too many, each key and address once.
     fn well_formed(&self) -> bool {
         let mut keys = std::collections::HashSet::new();

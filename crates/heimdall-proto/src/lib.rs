@@ -2796,8 +2796,8 @@ fn check_payload(payload: &[u8]) -> Result<(), ProtoError> {
 /// Splits an address like `kim@example.org` into the name and the domain.
 /// A bare name has no domain and means "on my own server".
 ///
-/// Users and channels are addressed this way so that servers can federate:
-/// `kim@example.org` and `kim@other.example` are different people.
+/// The domain is part of who someone is: `kim@example.org` and
+/// `kim@other.example` are different people.
 pub fn split_address(address: &str) -> (&str, Option<&str>) {
     let address = address.trim();
     match address.rsplit_once('@') {
