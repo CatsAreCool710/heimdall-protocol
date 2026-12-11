@@ -973,6 +973,13 @@ pub enum ServerMessage {
         /// ([`ClientMessage::SetKeep`]).
         #[serde(default)]
         keep: Retention,
+        /// The server's clock as it sent this, in seconds since 1970. A
+        /// device compares its own to it, to say when one of them is off:
+        /// others' signed notes are only believed within minutes of the
+        /// device's own clock. Never used in place of the device's clock,
+        /// so a server cannot make old notes look new.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        now: Option<i64>,
     },
     /// The account's keys changed: another device started over.
     IdentityChanged {
@@ -1397,6 +1404,7 @@ impl std::fmt::Debug for ServerMessage {
                 motd,
                 history,
                 keep,
+                now,
             } => f
                 .debug_struct("Welcome")
                 .field("name", name)
@@ -1413,6 +1421,7 @@ impl std::fmt::Debug for ServerMessage {
                 .field("motd", motd)
                 .field("history", history)
                 .field("keep", keep)
+                .field("now", now)
                 .finish(),
             ServerMessage::IdentityChanged { identity } => f
                 .debug_struct("IdentityChanged")
@@ -3017,6 +3026,7 @@ mod tests {
             motd: None,
             history: Retention::ANY,
             keep: Retention::ANY,
+            now: Some(1_800_000_000),
         };
         let text = format!("{welcome:?}");
         assert!(
