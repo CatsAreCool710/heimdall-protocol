@@ -130,6 +130,64 @@ pub enum Target {
     Contact(String),
 }
 
+/// How the lists are ordered, after the pinned conversations, which come
+/// first. The test contact Echo is always first of all.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SortOrder {
+    /// In the order they were added.
+    #[default]
+    Added,
+    /// By name: a contact's display name, or else their name.
+    Name,
+    /// Those online first, then by name. A channel is online when anyone
+    /// else in it is.
+    OnlineFirst,
+    /// The latest message or turn first, as this device's history has it.
+    Recent,
+}
+
+impl SortOrder {
+    pub const ALL: [SortOrder; 4] = [
+        SortOrder::Added,
+        SortOrder::Name,
+        SortOrder::OnlineFirst,
+        SortOrder::Recent,
+    ];
+
+    /// The word to type for it.
+    pub fn name(self) -> &'static str {
+        match self {
+            SortOrder::Added => "added",
+            SortOrder::Name => "name",
+            SortOrder::OnlineFirst => "online",
+            SortOrder::Recent => "recent",
+        }
+    }
+
+    /// Says it, after "sorted".
+    pub fn describe(self) -> &'static str {
+        match self {
+            SortOrder::Added => "in the order added",
+            SortOrder::Name => "by name",
+            SortOrder::OnlineFirst => "online first, then by name",
+            SortOrder::Recent => "most recent first",
+        }
+    }
+
+    /// One by the word for it, or the start of its description.
+    pub fn named(word: &str) -> Option<SortOrder> {
+        let word = word.trim().to_lowercase();
+        match word.as_str() {
+            "added" | "order" | "default" => Some(SortOrder::Added),
+            "name" | "names" | "alphabetical" | "abc" => Some(SortOrder::Name),
+            "online" | "online-first" | "presence" => Some(SortOrder::OnlineFirst),
+            "recent" | "recent-activity" | "activity" | "latest" => Some(SortOrder::Recent),
+            _ => None,
+        }
+    }
+}
+
 /// A channel in your list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelInfo {
@@ -172,6 +230,21 @@ pub struct ChannelInfo {
     /// unheard. For a contact it is their voice everywhere.
     #[serde(default)]
     pub voice_muted: bool,
+    /// Pinned to the top of the list on every device of the account.
+    #[serde(default)]
+    pub pinned: bool,
+    /// This device's own pin, which counts instead of `pinned` when set;
+    /// `None` follows the account's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_pinned: Option<bool>,
+}
+
+impl ChannelInfo {
+    /// Whether it is pinned here: this device's own pin, or else the
+    /// account's.
+    pub fn is_pinned(&self) -> bool {
+        self.local_pinned.unwrap_or(self.pinned)
+    }
 }
 
 /// A person in your contact list.
@@ -226,6 +299,21 @@ pub struct ContactInfo {
     /// unheard. For a contact it is their voice everywhere.
     #[serde(default)]
     pub voice_muted: bool,
+    /// Pinned to the top of the list on every device of the account.
+    #[serde(default)]
+    pub pinned: bool,
+    /// This device's own pin, which counts instead of `pinned` when set;
+    /// `None` follows the account's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_pinned: Option<bool>,
+}
+
+impl ContactInfo {
+    /// Whether it is pinned here: this device's own pin, or else the
+    /// account's.
+    pub fn is_pinned(&self) -> bool {
+        self.local_pinned.unwrap_or(self.pinned)
+    }
 }
 
 /// How available someone is. Set by the person (or their app, say after
@@ -2403,6 +2491,27 @@ pub fn is_echo(name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn pins_and_sort_orders_read_back() {
+        let mut c = ChannelInfo::default();
+        assert!(!c.is_pinned());
+        c.pinned = true;
+        assert!(c.is_pinned());
+        c.local_pinned = Some(false);
+        assert!(!c.is_pinned());
+        // Older entries, without them, read as not pinned.
+        let old: ContactInfo = serde_json::from_str(r#"{"name":"kim","address":"kim@example.org","online":true,"mutual":true,"verified":false,"can_hear":true,"strangers":[]}"#).unwrap();
+        assert!(!old.pinned && old.local_pinned.is_none());
+        for order in SortOrder::ALL {
+            assert_eq!(SortOrder::named(order.name()), Some(order));
+        }
+        assert_eq!(SortOrder::default(), SortOrder::Added);
+        assert_eq!(
+            serde_json::to_string(&SortOrder::OnlineFirst).unwrap(),
+            r#""online_first""#
+        );
+    }
 
     #[test]
     fn channel_links_round_trip() {
