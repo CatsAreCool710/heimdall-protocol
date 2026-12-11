@@ -862,6 +862,39 @@ impl MlsExporter for BaseKey<'_> {
     }
 }
 
+/// Joins a group from its GroupInfo with an external commit, kept in
+/// `provider`'s storage. A group in which nobody else's credential checks
+/// out is not worth joining, and is deleted again.
+fn external_join<P: OpenMlsProvider>(
+    room: &str,
+    provider: &P,
+    info: openmls::messages::group_info::VerifiableGroupInfo,
+    credential: CredentialWithKey,
+    signer: &SignatureKeyPair,
+) -> anyhow::Result<(MlsGroup, CommitMessageBundle)> {
+    // The storage's errors differ by provider: said with Debug.
+    let (mut mls, bundle) = MlsGroup::external_commit_builder()
+        .with_config(join_config())
+        .skip_lifetime_validation()
+        .build_group(provider, info, credential)
+        .map_err(|e| anyhow!("the GroupInfo does not do: {e:?}"))?
+        .load_psks(provider.storage())
+        .map_err(|e| anyhow!("could not join: {e:?}"))?
+        .build(provider.rand(), provider.crypto(), signer, |_| true)
+        .map_err(|e| anyhow!("could not join: {e:?}"))?
+        .finalize(provider)
+        .map_err(|e| anyhow!("could not join: {e:?}"))?;
+    let own = mls.own_leaf_index();
+    if !mls
+        .members()
+        .any(|m| m.index != own && Member::check(room, &m).is_some())
+    {
+        let _ = mls.delete(provider.storage());
+        bail!("the GroupInfo is for a group with no member whose certificate checks out");
+    }
+    Ok((mls, bundle))
+}
+
 /// Stored OpenMLS values are JSON.
 #[derive(Default)]
 struct JsonCodec;
@@ -1834,9 +1867,16 @@ impl Device {
     /// never clashes with its old place in the group, which is taken out
     /// afterwards.
     fn new_signer(&mut self, room: &str) -> anyhow::Result<(SignatureKeyPair, CredentialWithKey)> {
+        let (signer, credential) = self.membership(room)?;
+        signer.store(&Storage::new(&mut self.conn))?;
+        Ok((signer, credential))
+    }
+
+    /// A signing key and credential for one group membership, as
+    /// [`Device::new_signer`], not kept.
+    fn membership(&self, room: &str) -> anyhow::Result<(SignatureKeyPair, CredentialWithKey)> {
         let (cert, identity_key) = self.ready_to_join()?;
         let signer = SignatureKeyPair::new(CIPHERSUITE.signature_algorithm())?;
-        signer.store(&Storage::new(&mut self.conn))?;
         let signature = self
             .device_key
             .sign(&Membership::signed_message(room, signer.public()))
@@ -1938,39 +1978,30 @@ impl Device {
         self.ready_to_join()?;
         self.discard_unconfirmed(&id);
         if current_group_id(&mut self.conn, &id) == group {
-            // Our copy of this same group is no good: it is replaced.
+            // Our copy of this same group is no good and is replaced, as
+            // the two share the group's place in the key store: but only
+            // by one that works, so it is tried on a throwaway store first.
+            let (signer, credential) = self.membership(&id)?;
+            let scratch = openmls_rust_crypto::OpenMlsRustCrypto::default();
+            external_join(&id, &scratch, info.clone(), credential, &signer)?;
             self.forget(&id);
         }
         let (signer, credential) = self.new_signer(&id)?;
         set_unconfirmed(&mut self.conn, &id, &group)?;
         let provider = Provider::new(&mut self.conn, &self.crypto);
-        let built = (|| -> anyhow::Result<_> {
-            Ok(MlsGroup::external_commit_builder()
-                .with_config(join_config())
-                .skip_lifetime_validation()
-                .build_group(&provider, info, credential)?
-                .load_psks(provider.storage())?
-                .build(provider.rand(), provider.crypto(), &signer, |_| true)?
-                .finalize(&provider)?)
-        })();
-        let (mut mls, bundle) = match built {
+        let (mls, bundle) = match external_join(&id, &provider, info, credential, &signer) {
             Ok(done) => done,
             Err(e) => {
+                let _ = SignatureKeyPair::delete(
+                    &Storage::new(&mut self.conn),
+                    signer.public(),
+                    CIPHERSUITE.signature_algorithm(),
+                );
                 let _ = clear_unconfirmed(&mut self.conn, &id);
+                scrub(&mut self.conn);
                 return Err(e);
             }
         };
-        // Someone who belongs made it: a group of nobody that checks out
-        // is not worth joining.
-        let own = mls.own_leaf_index();
-        if !mls
-            .members()
-            .any(|m| m.index != own && Member::check(&id, &m).is_some())
-        {
-            delete_group(&mut self.conn, &mut mls);
-            let _ = clear_unconfirmed(&mut self.conn, &id);
-            bail!("the GroupInfo is for a group with no member whose certificate checks out");
-        }
         raise_seen(&mut self.conn, &group, epoch)?;
         let provider = Provider::new(&mut self.conn, &self.crypto);
         let commit = room.wrap(&bundle.commit().tls_serialize_detached()?);

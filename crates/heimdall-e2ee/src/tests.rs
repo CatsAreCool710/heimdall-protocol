@@ -109,6 +109,41 @@ fn join(server: &mut Server, device: &mut Device) -> Commit {
     c
 }
 
+/// A GroupInfo for group `group` of the lobby that `maker` makes alone,
+/// `updates` epochs on, with a credential vouching for `credential_room`,
+/// sealed with the lobby's key as anyone who knows it can. Returns its
+/// epoch and the sealed bytes.
+fn forged_info(
+    maker: &mut Device,
+    group: GroupId,
+    credential_room: &str,
+    updates: usize,
+) -> (u64, Vec<u8>) {
+    let (signer, credential) = maker.new_signer(credential_room).unwrap();
+    let provider = Provider::new(&mut maker.conn, &maker.crypto);
+    let mut mls =
+        MlsGroup::new_with_group_id(&provider, &signer, &create_config(), group, credential)
+            .unwrap();
+    for _ in 0..updates {
+        mls.commit_builder()
+            .force_self_update(true)
+            .load_psks(provider.storage())
+            .unwrap()
+            .build(provider.rand(), provider.crypto(), &signer, |_| true)
+            .unwrap()
+            .stage_commit(&provider)
+            .unwrap();
+        mls.merge_pending_commit(&provider).unwrap();
+    }
+    let info = mls
+        .export_group_info(provider.crypto(), &signer, true)
+        .unwrap()
+        .tls_serialize_detached()
+        .unwrap();
+    let epoch = mls.epoch().as_u64();
+    (epoch, lobby().wrap_info(epoch, &info))
+}
+
 fn hears(from: &mut Device, to: &mut Device) {
     let frame = from.encrypt(&room(), b"opus frame").unwrap();
     assert_ne!(&frame[..], b"opus frame");
@@ -542,6 +577,25 @@ async fn an_older_group_is_not_joined_again() {
     bo.forget(&room());
     let err = bo.join(&lobby(), left_epoch, &left_info).unwrap_err();
     assert!(err.to_string().contains("started over"), "{err}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_group_info_leaves_the_group_a_device_has() {
+    let (mut accounts, mut server) = (Accounts::default(), Server::default());
+    let mut kim = started(&mut accounts, &mut server, "kim@example.org").await;
+    let mut bo = accounts.device("bo@example.org").await;
+    join(&mut server, &mut bo);
+    server.catch_up(&mut kim);
+    // A GroupInfo of the same group, whose only member vouched for
+    // another room: it does not do.
+    let group = bo.groups[&room()].mls.group_id().clone();
+    let mut maker = accounts.device("sam@example.org").await;
+    let (epoch, info) = forged_info(&mut maker, group, "another room", 1);
+    let err = bo.join(&lobby(), epoch, &info).unwrap_err();
+    assert!(err.to_string().contains("checks out"), "{err}");
+    // Bo still has the group it had.
+    assert_eq!(bo.epoch(&room()), Some(1));
+    hears(&mut kim, &mut bo);
 }
 
 #[tokio::test(flavor = "multi_thread")]
