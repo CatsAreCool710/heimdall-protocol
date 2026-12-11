@@ -184,7 +184,7 @@ These are the groups of messages in `ClientMessage` (client to server) and
 | Family | What it covers |
 |--------|----------------|
 | Login and sign-up | `login_start`, `login_finish`, `login_code`, `token_login`, `signup_start`, `signup_finish`; answered by `login_challenge`, `second_factor_needed`, `signup_challenge`, `signup_pending`, `welcome` or `error`. |
-| Password and login security | Changing the password (`change_password_start` and `_finish`), second factors and approving a browser's login (`security`), the devices that stay logged in (`list_devices`, `forget_device`), ending this connection's own login and nothing else (`end_login`). |
+| Password and login security | Changing the password (`change_password_start` and `_finish`), second factors and approving a browser's login (`security`), the devices that stay logged in (`list_devices`, `forget_device`), a one-time login for another device, as a phone scans from the desktop (`login_link`, answered with `login_token`), ending this connection's own login and nothing else (`end_login`). |
 | Keys and devices | Publishing the account's identity key, device certificates and signed device list (`set_identity`, `set_device`, `set_device_list`); linking a new device with a code (`link_start`, `link_fetch`, `link_answer`); the sealed recovery copy (`recovery_put`, `recovery_get`). |
 | The vault and inbox | The account's lists and settings, sealed with its key (`vault_get`, `vault_put`, with version checks); sealed notes left by others, such as contact invitations (`inbox`, `inbox_ack`). |
 | Rooms | Everything about conversations, wrapped in `room` requests and events (below). |

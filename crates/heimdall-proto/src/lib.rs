@@ -785,6 +785,10 @@ pub enum ClientMessage {
     /// Ask which devices stay logged in to this account; answered with
     /// `DeviceList`.
     ListDevices,
+    /// Ask for a one-time login for another device of this account, such
+    /// as a phone that scans it from this one: answered with
+    /// `LoginToken`. Only from the person's own Heimdall apps.
+    LoginLink,
     /// Change the account's password: an OPAQUE login with the current
     /// password (`login`) and the start of setting the new one
     /// (`registration`), together. Answered with `PasswordChallenge`, or an
@@ -1169,6 +1173,14 @@ pub enum ServerMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device_token: Option<String>,
     },
+    /// Answer to `LoginLink`: a token that logs another device in as this
+    /// account, once, within `seconds`. The app makes it a
+    /// `heimdall://login?address=…&server=…&token=…` link, as the account
+    /// page does. Anyone who has it can log in as the account.
+    LoginToken {
+        token: String,
+        seconds: u32,
+    },
     /// Answer to `ListDevices`, and after another device is forgotten.
     DeviceList {
         devices: Vec<DeviceInfo>,
@@ -1287,6 +1299,7 @@ impl std::fmt::Debug for ClientMessage {
                 .finish(),
             ClientMessage::EndLogin => f.write_str("EndLogin"),
             ClientMessage::ListDevices => f.write_str("ListDevices"),
+            ClientMessage::LoginLink => f.write_str("LoginLink"),
             ClientMessage::Invite { request } => {
                 f.debug_struct("Invite").field("request", request).finish()
             }
@@ -1539,6 +1552,11 @@ impl std::fmt::Debug for ServerMessage {
             ServerMessage::PasswordChanged { device_token } => f
                 .debug_struct("PasswordChanged")
                 .field("device_token", &redacted(device_token))
+                .finish(),
+            ServerMessage::LoginToken { token: _, seconds } => f
+                .debug_struct("LoginToken")
+                .field("token", &Redacted)
+                .field("seconds", seconds)
                 .finish(),
             ServerMessage::DeviceList { devices } => f
                 .debug_struct("DeviceList")
@@ -2971,6 +2989,17 @@ mod tests {
                 "{text}"
             );
         }
+        let login_token = format!(
+            "{:?}",
+            ServerMessage::LoginToken {
+                token: secret.into(),
+                seconds: 600,
+            }
+        );
+        assert!(
+            login_token.contains("<redacted>") && !login_token.contains(secret),
+            "{login_token}"
+        );
         let welcome = ServerMessage::Welcome {
             name: "kim".into(),
             address: "kim@a.example".into(),
