@@ -544,8 +544,7 @@ share.
   taken off holds nothing that still works, and nothing has to be handed
   to the admins who stay. A channel has at most 64 admins; the server
   keeps the newest 128 rosters.
-- **Rules**: the longest turn, banned addresses, which servers' accounts
-  may join (anyone, only some, all but some), how long history is kept,
+- **Rules**: the longest turn, banned addresses, how long history is kept,
   the welcome message's hash, and whether the channel is invite-only. The
   rules are a signed document with the channel's room id, a version that
   only goes up, and the number of the roster they were signed under. Only

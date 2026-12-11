@@ -29,10 +29,6 @@ See the [README](../README.md#very-experimental).
 - [Text messages, missed voice, nudges and announcements](proposals/messages-and-nudges.md):
   **built**, in a first version. Its "As built" section says what changed
   from the proposal and what is not done yet.
-- [Federation](proposals/federation.md): servers talking to each other.
-  **Not built yet.** Today addresses, the discovery document and signed
-  channel rules are made with federation in mind, but a server talks only
-  to its own users. Its questions are decided.
 - [Abuse reports, blocking and admin actions](proposals/reporting.md):
   **not built yet**; its questions are decided. Reports are claims a
   participant chooses to share, never proofs.

@@ -69,7 +69,6 @@ Rooms), and the server knows whose connection it is.
 Earlier versions kept conversations on a second, anonymous connection let
 in with blind one-time passes, so the server could not tell who talks to
 whom. That was dropped: it made bans and abuse handling nearly impossible,
-did not fit federation (MIMI expects a room's server to know its members),
 protected little for public channels (anyone, the operator included, can
 join one), and still leaked through IP addresses and timing without a
 relay such as Tor. What is said stays end-to-end encrypted either way.

@@ -19,4 +19,4 @@ The first version of the protocol shared by the server and the apps:
 - Several devices per account, linked with an 8-digit code; a 12-word
   recovery key; changing keys to shut out a lost device.
 - Channel moderation signed with the channel's admin key: talk limits,
-  taking the floor, kicks, bans, admins and which servers may join.
+  taking the floor, kicks, bans and admins.

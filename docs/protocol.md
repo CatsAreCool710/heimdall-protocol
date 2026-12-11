@@ -54,9 +54,6 @@ document fetched over HTTPS, or from a test server on the local network,
 and connect without TLS (`ws://`) only to such a test server: `localhost`,
 a name under `.localhost` or `.test`, or a private IP address.
 
-Other servers will find each other the same way once federation is built;
-it is not built yet (see the [federation proposal](proposals/federation.md)).
-
 ## Transports
 
 Each device keeps one connection to its server, which carries everything:

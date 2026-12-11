@@ -481,19 +481,6 @@ On the server:
 - **maud and axum** (in use): the announcement and message-of-the-day
   forms on the web admin page.
 
-For federation:
-
-- **httpsig-hyper** (new): servers sign their requests to each other
-  with HTTP Message Signatures (RFC 9421), under Ed25519 keys published at
-  `/.well-known/heimdall`. Mutual TLS with ordinary certificates is out:
-  Let's Encrypt stopped issuing certificates for TLS client
-  authentication in 2026.
-- **reqwest and axum** (in use): the requests themselves.
-- **openmls** (in use): conversations across servers are the same MLS
-  groups. MIMI, the IETF's design for MLS across providers, has no Rust
-  library yet; its design, and Phoenix (a Rust federation on OpenMLS), are
-  the references.
-
 Written by hand only where a library would be larger than the code: the
 padding of text to 256-byte steps, and the sweeps (a timer and a delete).
 
@@ -600,7 +587,3 @@ Changed:
   same keys as the desktop app: Enter and Control+O in the history.
   Scripts send a reply with `SendMessage`'s `reply_to`, the item's number
   on that computer.
-
-Not done yet:
-
-- Federation: stored history is per server; servers do not exchange it yet.

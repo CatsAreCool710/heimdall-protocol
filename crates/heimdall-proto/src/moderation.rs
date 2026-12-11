@@ -20,39 +20,13 @@
 //! given, as it takes a contact's key the first time.
 //!
 //! The server enforces what it can see: the longest turn, an admin taking
-//! the floor, and putting a connection out of a room. Bans and which
-//! servers' accounts may join are enforced by the members: each takes
-//! anyone they rule out out of the encrypted group, so they hear nothing
-//! more, and holds audio while such a member is in it.
+//! the floor, and putting a connection out of a room. Bans are enforced by
+//! the members: each takes anyone banned out of the encrypted group, so
+//! they hear nothing more, and holds audio while such a member is in it.
 
 use serde::{Deserialize, Serialize};
 
 use crate::keys::{hashed, signed, verify};
-
-/// Which servers' accounts may be in a channel.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "mode", content = "domains", rename_all = "snake_case")]
-pub enum Domains {
-    /// Anyone.
-    #[default]
-    Open,
-    /// Only accounts of these domains.
-    Allow(Vec<String>),
-    /// Everyone but accounts of these domains.
-    Block(Vec<String>),
-}
-
-impl Domains {
-    /// Whether an account at `address` may be in the channel.
-    pub fn allows(&self, address: &str) -> bool {
-        let domain = crate::split_address(address).1.unwrap_or("");
-        match self {
-            Domains::Open => true,
-            Domains::Allow(list) => list.iter().any(|d| d.eq_ignore_ascii_case(domain)),
-            Domains::Block(list) => !list.iter().any(|d| d.eq_ignore_ascii_case(domain)),
-        }
-    }
-}
 
 /// A channel's rules.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,8 +46,6 @@ pub struct Policy {
     /// Banned addresses.
     #[serde(default)]
     pub banned: Vec<String>,
-    #[serde(default)]
-    pub domains: Domains,
     /// How much of the channel's history is kept, below the server's
     /// limits; `None` for the server's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,7 +71,7 @@ pub struct Policy {
 impl Policy {
     /// Whether `address` may be in the channel.
     pub fn allows(&self, address: &str) -> bool {
-        !self.banned.iter().any(|b| crate::same_address(b, address)) && self.domains.allows(address)
+        !self.banned.iter().any(|b| crate::same_address(b, address))
     }
 }
 
@@ -650,7 +622,7 @@ mod tests {
     }
 
     #[test]
-    fn bans_and_domains() {
+    fn bans() {
         let mut p = Policy {
             banned: vec!["Eve@a.org".into()],
             ..Policy::default()
@@ -660,11 +632,5 @@ mod tests {
         assert!(p.allows("kim@b.org"));
         p.banned.push("Åsa@a.org".into());
         assert!(!p.allows("åsa@a.org"));
-        p.domains = Domains::Allow(vec!["a.org".into()]);
-        assert!(p.allows("kim@A.org"));
-        assert!(!p.allows("kim@b.org"));
-        p.domains = Domains::Block(vec!["b.org".into()]);
-        assert!(p.allows("kim@a.org"));
-        assert!(!p.allows("kim@b.org"));
     }
 }

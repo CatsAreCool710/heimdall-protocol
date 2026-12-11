@@ -25,8 +25,7 @@ chooses.
 are signed, as in other MLS apps, and the docs say so (see "The
 deniability gap").
 
-Across servers, reports follow `proposals/federation.md`, "Reports across
-servers", and this proposal fills in the parts that one leaves to it.
+Reports stay on one server: Heimdall servers do not talk to each other.
 
 ## Goals and non-goals
 
@@ -62,11 +61,11 @@ to the Heimdall project or any third party.
 | **Matrix** | An event, room or user id and a reason (`/report` endpoints, room reports in v1.13, user reports in v1.14). For an encrypted room the server holds only ciphertext. | The reporter's homeserver admins. | Accounts (suspension since v1.18), rooms, and servers through server ACLs (`m.room.server_acl`) and shared policy lists (`m.policy.rule.*`), often run by moderation bots that join rooms as members. |
 | **Signal** | "Report spam" on a message request sends the sender's number and a message id, not the content. | Signal. | Accounts (spam). |
 | **WhatsApp** | Up to the five latest messages from the reported person or group, decrypted on the reporter's phone, and call details. | WhatsApp. | Accounts. |
-| **Heimdall** | What the reporter picks and sees: text as their device read it, voice turns if they include them, a note. Plaintext only, never signatures or keys. | The reporter's own server's admins; optionally the channel's admins; forwarded to another server without the reporter's name unless they choose. | Accounts and servers. Channel admins act in their channel; users block and mute. |
+| **Heimdall** | What the reporter picks and sees: text as their device read it, voice turns if they include them, a note. Plaintext only, never signatures or keys. | The reporter's own server's admins; optionally the channel's admins. | Accounts. Channel admins act in their channel; users block and mute. |
 
 Heimdall sits closest to WhatsApp in what a report carries (the reporter
 decrypts and shares) and to Mastodon in where it goes (the reporter's own
-server, forwarded without their name). It differs from both in letting
+server). It differs from both in letting
 the reporter choose every item and see the exact report first, and from
 WhatsApp and Matrix in having no central operator or moderation bot.
 Admins may still join a public channel as anyone can; they show up in it
@@ -84,15 +83,13 @@ deniability gap").
 - **A report is a participant voluntarily sharing what they received.**
 The app shows exactly what will be sent; they can trim it and add an
 optional note. It goes to their own server's admins. The person
-reported is never told who reported them. Across servers it is
-forwarded to the reported person's server without the reporter's name
-unless the reporter chooses to include it.
+reported is never told who reported them.
 - **Reports are claims that admins weigh, not proofs.** Admins weigh
 several reporters, the reporter's own standing, and patterns over
 time. Reports are rate-limited, and filing false reports is itself
 actionable.
-- **Admins act on accounts and servers, never on content**: disable or
-suspend, keep out of public channels, block domains or servers. Channel
+- **Admins act on accounts, never on content**: disable or suspend, keep
+out of public channels. Channel
 admins keep bans. Users keep block and mute.
 - **Never**: scanning, admin keys or escrow, silent copies.
 - **Unreleased**: protocol version stays 1, no compatibility shims. Use
@@ -113,7 +110,7 @@ desktop app has an Admin menu for the same.
 - **Admin actions are logged** only as `tracing` lines at info level
 ("admin = sam: Disabled kim."). There is no audit table.
 - **Channel moderation** (`moderation.rs`): rosters of admins and signed
-rules with bans by full address and domain rules, enforced by the
+rules with bans by full address, enforced by the
 server (it refuses to open the channel, and sends `Banned`) and by
 members (they take banned devices out of the MLS group and hold audio
 and text while one is there). Channel admins kick, take the floor,
@@ -125,8 +122,7 @@ still plays.
 the contact. The vault remembers removed contacts' keys (up to 500), so
 adding them back warns if their keys changed.
 - **No block** of a person exists, and no per-person mute in channels.
-- **No reports.** The discovery document's `contact` field (from
-`federation.md`) is the only pointer to an operator.
+- **No reports**, and no way in the apps to reach a server's operator.
 
 ## Reporting, in the apps
 
@@ -176,10 +172,6 @@ Reporting a message, step by step, with what the screen reader says:
 7. Tab: check boxes, each only where it applies:
  - "Also send to General's admins": for an item or person in a channel
    (see "Reports to a channel's admins"). Not ticked.
- - "Let example.org pass this on to example.net's admins": when the
-   person or channel is on another server. Ticked.
- - "Include my name if it is passed on": under the one above. Not
-   ticked.
  - "Block Kim too": not ticked.
 8. Tab: **Review...** and **Cancel**. Escape cancels anywhere.
 9. **Review** shows the exact report in a read-only text field, focused,
@@ -195,7 +187,6 @@ Reporting a message, step by step, with what the screen reader says:
  Kim, 10 December 14:03: you'll regret it
  Kim, 10 December 14:05: get lost
  Your note: This has gone on for a week.
- Not passed on to other servers.
  ```
 
  Then **Send** and **Back**. Send is the default button. Back returns to
@@ -304,9 +295,6 @@ pub struct Report {
   /// Up to 1,000 characters.
   pub note: String,
   pub items: Vec<ReportedItem>,
-  /// The reporter's choices about forwarding.
-  pub forward: bool,
-  pub forward_with_name: bool,
 }
 
 pub enum ReportAbout {
@@ -362,7 +350,7 @@ question about it is agreed, a plain "reviewed".
 ### On the server
 
 A new table, `reports`: the id, the reporter's account, what it is about,
-the category, note, items (audio as blobs), the forwarding choices, when
+the category, note, items (audio as blobs), when
 it came, its state (open, resolved, withdrawn), the outcome (acted, no
 action, false), which admin resolved it and when. A separate
 `report_summaries` table keeps what patterns need after the contents are
@@ -375,7 +363,7 @@ show. `privacy.md` will say so.
 ## Reports to a channel's admins
 
 A channel's admins are not the server's admins: they are members who run
-the channel, and may be on another server. They can act in the channel
+the channel. They can act in the channel
 (ban, kick, delete a stored item), so a report about a member's behaviour
 in a channel is often best sent to them.
 
@@ -408,7 +396,6 @@ running.
 heimdall-server report list [--all] [--about NAME]
 heimdall-server report show ID
 heimdall-server report resolve ID acted|no-action|false [--note TEXT]
-heimdall-server report forward ID
 heimdall-server report delete ID
 ```
 
@@ -419,8 +406,6 @@ with what the admin needs to weigh them, in plain sentences:
 kim@example.org: 3 open reports from 3 people since 8 December.
 Harassment (2), Spam (1). One reporter's account is a day old.
 Earlier: warned on 2 November (audit 41).
-General@example.net: 1 open report, Hate, from 1 person on 10 December.
-example.net is another server; the reporter allows passing it on, without their name.
 ```
 
 `report show ID` prints the report as the reporter's Review showed it,
@@ -457,14 +442,12 @@ optional reason, and may name the reports it answers.
 | Keep out of public channels | `user restrict NAME`, `user unrestrict NAME` | new | The server refuses to open any public channel on it for the account, puts it out of those it has open, and refuses to create a public channel for it. Contacts and invite-only channels are untouched. The app says "An admin of example.org keeps your account out of public channels." (`RoomEvent::Restricted { room }`). |
 | Stop taking reports from | `user no-reports NAME`, `user reports-ok NAME` | new | For someone filing false reports: their reports are refused with "Your server does not take reports from your account." |
 | Mark a report false | `report resolve ID false` | new | Counts against the reporter's standing; the admin can then warn or suspend them like anyone. |
-| Block a server or remote account | `federation block DOMAIN`, `federation block-account ADDRESS` | in `federation.md` | Cuts a server, or one remote account, off from this server's users and rooms. |
 | Take a channel out of the directory | `channel delete NAME` | yes | Nobody new finds it by name. |
 
 **Keeping out of public channels** is enforced by this server only: the
 account's devices stay listed in the channel's MLS group until a member
 takes them out, but the server passes them nothing. That fits how
-servers already enforce bans and how `federation.md` blocks servers; a
-channel's admins who want them out of the group as well ban them in the
+servers already enforce bans; a channel's admins who want them out of the group as well ban them in the
 rules.
 
 **What admins cannot do**, and the tools do not offer: read or hear any
@@ -478,7 +461,7 @@ commands.
 A new table, `admin_actions`, written by the server for every admin
 action from any route (command line, web page, app): when, which admin
 (or "operator" for the command line, which runs as the server's own
-user), the action, the account or domain, the reason, the expiry for a
+user), the action, the account, the reason, the expiry for a
 suspension, and the reports it answers. Reading or exporting a report is
 logged too, so admins can see who looked at what.
 
@@ -528,9 +511,7 @@ reports from them like any other abuse.
 removed): nothing acts on counts, so numbers alone do nothing. The queue
 shows the signs plainly: how many reporters are new accounts, how
 close together the reports came, whether the reporters share channels
-with each other more than with the person reported, and, for forwarded
-reports, that they came from one server. Forwarded reports count as one
-per sending server, per person, per day.
+with each other more than with the person reported.
 - **Reporting to intimidate**: the reported person is never told about a
 report, only about an action, so filing one gets the reporter nothing
 but an admin's attention.
@@ -562,43 +543,12 @@ General's admins." In the Who list they read as "Kim, blocked".
 Blocking is kept in the vault only, so all your devices follow it and the
 server never learns whom you block. That is why the server does not
 refuse a blocked person's inbox notes itself: it would have to know.
-`federation.md`'s invitation dialog adds "Block everyone at example.net",
-kept the same way.
 
 Desktop app: **Block Kim...** and **Mute Kim** in the same menus as
 Report; Options, "Blocked people..." lists them with Unblock. Blocking
 asks first: "Block Kim? Kim's conversation with you will close, and
 nothing more from Kim will reach you. Kim is not told." Unblocking does
 not reopen anything; add them as a contact again for that.
-
-## Across servers
-
-Consistent with `federation.md`, "Reports across servers" and "Privacy",
-and filling in what it leaves here:
-
-- The reporter always sends to **their own** server. They never send to
-another server directly.
-- The dialog's "Let example.org pass this on to example.net's admins" is
-the reporter's permission to forward; the admin decides whether to
-(`report forward ID`). Without that tick, a report about a remote
-account stays on the reporter's server, and admins act with what they
-have here: `federation block-account` or `federation block`.
-- **Forwarded** with `POST /s2s/1/report`, signed by the forwarding
-server, or by mail to the other server's `contact`. Without "include my
-name":
-- the reporter's address is left out, and the reporter's own lines in
-  the items become "The reporter, 14:04: stop it";
-- other people in the items who are neither the reporter nor the person
-  reported become "Another member", so bystanders are not passed on;
-- the note goes only if the reporter ticked "Pass my note on too",
-  since a note often names its writer. The app says that in Review.
-- The receiving server files it in its queue as "Forwarded by example.org",
-weighs it by that server's past reports, and can act only on its own
-accounts: warn, suspend, restrict, disable. It may block the sending
-server if its reports are false.
-- Reports about a channel hosted elsewhere go to the reporter's admins,
-who can forward them to the channel's server, block the channel's
-server, or do nothing.
 
 ## The deniability gap
 
@@ -660,8 +610,7 @@ What each party learns from reporting:
 | **The person reported** | Nothing from a report itself. Only an action, if one is taken: a warning's text, a suspension's reason, a restriction. Never the reporter's name or the report's contents from Heimdall; admins write warnings themselves and should not quote a report. In a contact conversation they may guess, since only two people were in it; the reporter is told so before sending. |
 | **The reporter's server's admins** | Who reported, about whom, the category, the note and the items as the reporter chose them. That the `seq` items match stored items in time and size. Nothing more of any conversation. |
 | **A channel's admins** (if chosen) | The report as sent, without the reporter's name unless included. Their server and the reporter's server see that an inbox note went from the reporter to them, not what it says. |
-| **The reported person's server** (if forwarded) | The report with the reporter's name, their other lines and bystanders' names taken out unless the reporter chose otherwise; which server forwarded it. |
-| **Other members** | Nothing. They are not told of a report, and appear in one only as "Another member" when forwarded, and only if the reporter ticked their lines. |
+| **Other members** | Nothing. They are not told of a report. |
 | **The server, beyond reports** | Nothing from block or mute: both live in the vault. |
 
 Points for `privacy.md`, once built: the reports table and its retention;
@@ -698,13 +647,11 @@ Already in use, and enough for nearly all of it:
 - **sqlx with SQLite** (server): the `reports`, `report_summaries` and
 `admin_actions` tables, with migrations; (apps) drafts and sent
 reports, in the device's history database.
-- **governor**: report limits per account, per new account, per
-forwarding server.
+- **governor**: report limits per account and per new account.
 - **uuid** (v7): report ids.
 - **jiff**: suspension times, retention, "until 17 December, 14:00".
 - **crypto_box** (in use for inbox notes): sealing reports to channel
 admins.
-- **httpsig-hyper** (from `federation.md`): signing forwarded reports.
 - **maud and axum**: the optional `/admin/reports` page.
 - **clap**: the `report`, `audit` and new `user` commands.
 - **wxdragon**: the dialog (a choice, a check list box, a text field,
@@ -738,9 +685,6 @@ Each phase is useful by itself.
  "Reports" in the apps, `Policy.reports`.
 5. **Web and app admin views.** `/admin/reports`, Admin, "Reports..." in
  the desktop app, through `AdminRequest`.
-6. **Across servers.** With `federation.md` phase 6: `report forward`,
- `POST /s2s/1/report`, the stripping of names, and forwarded reports in
- the queue.
 
 ## Changes to existing documents
 
@@ -754,26 +698,21 @@ and not deniable, as in other MLS apps; voice is deniable.
 - `protocol.md`: `report` and `report_withdraw` in the message families;
 `warning` among "From the server"; `restricted` among room events.
 - `messages-and-nudges.md`, "Mute": per-person mute.
-- `federation.md`, "Reports across servers": point here, and drop its
-closing paragraph about text signatures.
 
 ## Decided by the owner (2026-12-10)
 
 The open questions of the first draft, all settled as recommended:
 
-1. **Forwarding is on by default:** "Let example.org pass this on" is
-   ticked and "Include my name" is not, so a forwarded report never names
-   the reporter unless they choose.
-2. **The reporter hears back once,** when an admin resolves the report,
+1. **The reporter hears back once,** when an admin resolves the report,
    whatever the outcome: "example.org's admins have looked at your report
    about Kim." Never what was done.
-3. **Ticked at first:** the chosen item and up to 4 earlier items from the
+2. **Ticked at first:** the chosen item and up to 4 earlier items from the
    same person within 24 hours.
-4. **Admins can suspend a channel on their server** with `channel suspend
+3. **Admins can suspend a channel on their server** with `channel suspend
    NAME`, which refuses to open it until lifted.
-5. **Reports to a channel's admins are anonymous by default;** the name
+4. **Reports to a channel's admins are anonymous by default;** the name
    goes only if ticked.
-6. **Retention defaults:** 90 days for report contents, 180 for unresolved
+5. **Retention defaults:** 90 days for report contents, 180 for unresolved
    reports, 365 for summaries and 730 for the audit trail.
 
 No questions are open.

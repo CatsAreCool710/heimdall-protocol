@@ -35,7 +35,7 @@ private or to reach anyone when it matters. It's written with AI help; see
 - `docs/login.md`: logging in: passwords (OPAQUE), second factors,
   passkeys, and letting an app or browser in from another device.
 
-## Addresses and federation
+## Addresses
 
 Everyone has an address, `name@domain`, where the domain comes from the
 server's config file. The server does not have to run on that domain: users
@@ -43,10 +43,9 @@ can be `kim@example.net` while the server lives on
 `heimdall.example.net`. Clients find it through
 `https://example.net/.well-known/heimdall`, which names the server's QUIC
 port and certificate and its WebSocket fallback, so users only type their
-address. Other servers will find each
-other the same way once federation lands. Channel rules are signed by the
-channel's admins with their own identity keys and name people by full
-address, so any server can check them.
+address. Channel rules are signed by the channel's admins with their own
+identity keys and name people by full address, so members can check them
+without trusting the server.
 
 ## Changing the protocol
 
