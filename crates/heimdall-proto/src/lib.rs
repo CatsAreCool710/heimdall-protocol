@@ -164,6 +164,10 @@ pub struct ChannelInfo {
     /// channels included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<u16>,
+    /// Its voices are not played on this account: turns there are dropped
+    /// unheard. For a contact it is their voice everywhere.
+    #[serde(default)]
+    pub voice_muted: bool,
 }
 
 /// A person in your contact list.
@@ -210,6 +214,10 @@ pub struct ContactInfo {
     /// channels included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<u16>,
+    /// Its voices are not played on this account: turns there are dropped
+    /// unheard. For a contact it is their voice everywhere.
+    #[serde(default)]
+    pub voice_muted: bool,
 }
 
 /// How available someone is. Set by the person (or their app, say after
