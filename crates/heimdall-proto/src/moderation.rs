@@ -88,7 +88,7 @@ pub enum VoiceQuality {
     /// Opus at 24 kbit/s, in 20 ms packets.
     #[default]
     Standard,
-    /// Opus at 40 kbit/s, in 20 ms packets.
+    /// Opus at 48 kbit/s, full band, in 20 ms packets.
     High,
 }
 
