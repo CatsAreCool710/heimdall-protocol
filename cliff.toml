@@ -43,7 +43,8 @@ commit_parsers = [
     { message = "^build\\(deps\\)", group = "<!-- 6 -->Dependencies" },
     { message = "^(chore|test|build|ci|style)", skip = true },
 ]
-tag_pattern = "v[0-9].*"
+# Releases only: not the dev pre-releases (v0.1.1-dev.57).
+tag_pattern = "^v[0-9]+\\.[0-9]+\\.[0-9]+$"
 sort_commits = "oldest"
 
 # Before 1.0: new features raise the minor version, and so do breaking

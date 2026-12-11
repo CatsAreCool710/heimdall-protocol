@@ -12,6 +12,8 @@ end-to-end encrypted push-to-talk system, and very experimental.
 - `crates/heimdall-e2ee`: end-to-end encryption on OpenMLS and SFrame:
   accounts, devices, rooms, profiles, who can hear.
 - `crates/heimdall-opaque`: OPAQUE password logins (opaque-ke).
+- `crates/heimdall-build`: build-script stamp (vergen-gitcl): HEIMDALL_VERSION,
+  HEIMDALL_BUILD_INFO etc.; dev builds unless HEIMDALL_RELEASE=1.
 - `docs/`: the protocol reference, `encryption.md`, `privacy.md`, and
   `proposals/`.
 

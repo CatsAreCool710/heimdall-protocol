@@ -24,6 +24,8 @@ private or to reach anyone when it matters. It's written with AI help; see
   rooms, keys and signatures, channel moderation.
 - `crates/heimdall-opaque`: password logins with OPAQUE (RFC 9807), both
   sides: the apps and the web pages run the client, the server the rest.
+- `crates/heimdall-build`: names the build a server or app is made from
+  (version, commit, protocol commit), for their build scripts.
 - `crates/heimdall-e2ee`: end-to-end encryption for clients: account
   secrets and device linking, MLS groups (RFC 9420), SFrame audio
   (RFC 9605), invitations, recovery keys, safety words, sealed profiles

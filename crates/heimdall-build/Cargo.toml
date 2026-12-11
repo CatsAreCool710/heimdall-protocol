@@ -1,0 +1,12 @@
+[package]
+name = "heimdall-build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Names the build a Heimdall server or app is made from: its version, commit and protocol commit, for build scripts"
+
+[dependencies]
+# The commit, its date, how many commits lead to it and whether files had
+# changes, from git, with Cargo told when to look again.
+vergen-gitcl = "10.1.0"

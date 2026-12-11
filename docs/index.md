@@ -39,4 +39,6 @@ See the [README](../README.md#very-experimental).
   and channel moderation.
 - `crates/heimdall-opaque`: password logins with OPAQUE (RFC 9807), both
   sides.
+- `crates/heimdall-build`: names the build a server or app is made from,
+  for their build scripts.
 - `crates/heimdall-e2ee`: end-to-end encryption for the apps.

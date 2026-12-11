@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/heimdall-proto", "crates/heimdall-e2ee", "crates/heimdall-opaque"]
+members = ["crates/heimdall-proto", "crates/heimdall-e2ee", "crates/heimdall-opaque", "crates/heimdall-build"]
 
 [workspace.package]
 # The one version of everything here; see CONTRIBUTING.md.
