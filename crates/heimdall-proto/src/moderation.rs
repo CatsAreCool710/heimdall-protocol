@@ -307,6 +307,28 @@ impl ChannelState {
         state.chain().map(|_| state)
     }
 
+    /// A new channel's state, from its first roster and the first rules
+    /// it was made with, if any: signed by an admin on that roster, under
+    /// it, for `origin`, and invite-only or not as the channel is. `None`
+    /// if the roster or the rules do not check out.
+    pub fn start_with(
+        origin: &str,
+        first: SignedRoster,
+        rules: Option<SignedPolicy>,
+        private: bool,
+    ) -> Option<ChannelState> {
+        let mut state = Self::start(origin, first)?;
+        if let Some(rules) = rules {
+            let admins = state.admins(None)?;
+            let policy = rules.open(&admins.roster.admins, admins.roster.index)?;
+            if policy.room != origin || policy.private != private {
+                return None;
+            }
+            state.policy = Some(rules);
+        }
+        Some(state)
+    }
+
     /// The rosters kept, read and checked as one unbroken chain: each
     /// signed by an admin of the one before, at the next place, with the
     /// hash of the one before, all for one channel. A chain kept from its
@@ -544,6 +566,39 @@ mod tests {
         let first = NextRoster::first("r").roster(vec![admin("kim", &kim)]);
         assert!(ChannelState::start("r", sign_roster(&eve, &first)).is_none());
         assert!(ChannelState::start("other", sign_roster(&kim, &first)).is_none());
+    }
+
+    #[test]
+    fn a_channel_starts_with_first_rules_only_its_admin_signed_for_it() {
+        let (kim, eve) = (key(1), key(3));
+        let first = NextRoster::first("r").roster(vec![admin("kim", &kim)]);
+        let rules = |room: &str, private: bool| Policy {
+            room: room.into(),
+            version: 1,
+            roster: 1,
+            talk_limit: 30,
+            private,
+            ..Policy::default()
+        };
+        let start = |rules: SignedPolicy, private: bool| {
+            ChannelState::start_with("r", sign_roster(&kim, &first), Some(rules), private)
+        };
+        let made = start(sign_rules(&kim, &rules("r", true)), true).unwrap();
+        let admins = made.admins(None).unwrap();
+        let taken = made
+            .policy
+            .unwrap()
+            .open(&admins.roster.admins, admins.roster.index)
+            .unwrap();
+        assert_eq!(taken.talk_limit, 30);
+        // Not by someone off the roster, nor for another room, nor public
+        // rules for an invite-only channel.
+        assert!(start(sign_rules(&eve, &rules("r", true)), true).is_none());
+        assert!(start(sign_rules(&kim, &rules("other", true)), true).is_none());
+        assert!(start(sign_rules(&kim, &rules("r", false)), true).is_none());
+        // Without rules, as before.
+        let plain = ChannelState::start_with("r", sign_roster(&kim, &first), None, false);
+        assert!(plain.is_some_and(|s| s.policy.is_none()));
     }
 
     #[test]
