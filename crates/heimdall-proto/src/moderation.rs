@@ -519,6 +519,32 @@ impl ChannelState {
 mod tests {
 
     #[test]
+    fn every_voice_quality_is_listed_in_order_and_reads_back_from_its_name() {
+        use super::VoiceQuality;
+        // Naming every one here: a new one does not build until it is
+        // listed in its place, from least data to most.
+        let place = |q: VoiceQuality| match q {
+            VoiceQuality::UltraLow => 0,
+            VoiceQuality::VeryLow => 1,
+            VoiceQuality::Low => 2,
+            VoiceQuality::Medium => 3,
+            VoiceQuality::Standard => 4,
+            VoiceQuality::High => 5,
+        };
+        assert_eq!(VoiceQuality::ALL.len(), 6);
+        for q in VoiceQuality::ALL {
+            assert_eq!(VoiceQuality::ALL[place(q)], q);
+            assert_eq!(VoiceQuality::named(q.name()), Some(q), "{}", q.name());
+            // As typed, with a space and capitals.
+            let typed = q.name().replace('-', " ").to_uppercase();
+            assert_eq!(VoiceQuality::named(&typed), Some(q), "{typed}");
+            // The words go over the network as serde's names too.
+            let json = serde_json::to_string(&q).unwrap();
+            assert_eq!(serde_json::from_str::<VoiceQuality>(&json).unwrap(), q);
+        }
+    }
+
+    #[test]
     fn a_channel_keeps_voice_quality_within_its_range() {
         let mut policy = Policy::default();
         assert_eq!(policy.voice_quality(VoiceQuality::High), VoiceQuality::High);

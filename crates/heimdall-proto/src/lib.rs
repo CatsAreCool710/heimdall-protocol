@@ -2917,6 +2917,38 @@ mod settings_tests {
 mod tests {
 
     #[test]
+    fn every_sort_order_is_listed_and_reads_back_from_its_word() {
+        use super::SortOrder;
+        // Naming every one here: a new one does not build until it is
+        // listed, has a word, and reads back from it.
+        let place = |s: SortOrder| match s {
+            SortOrder::Added => 0,
+            SortOrder::Name => 1,
+            SortOrder::OnlineFirst => 2,
+            SortOrder::Recent => 3,
+        };
+        assert_eq!(SortOrder::ALL.len(), 4);
+        for s in SortOrder::ALL {
+            assert_eq!(SortOrder::ALL[place(s)], s);
+            assert_eq!(SortOrder::named(s.name()), Some(s), "{}", s.name());
+            assert_eq!(SortOrder::named(&s.name().to_uppercase()), Some(s));
+        }
+    }
+
+    #[test]
+    fn every_signup_mode_reads_back_from_its_word() {
+        use super::SignupMode;
+        for mode in [SignupMode::Closed, SignupMode::Approval, SignupMode::Open] {
+            // Every one is here, or this does not build.
+            match mode {
+                SignupMode::Closed | SignupMode::Approval | SignupMode::Open => {}
+            }
+            assert_eq!(SignupMode::parse(mode.as_str()), Some(mode));
+        }
+        assert_eq!(SignupMode::parse("sometimes"), None);
+    }
+
+    #[test]
     fn pins_and_sort_orders_read_back() {
         let mut c = ChannelInfo::default();
         assert!(!c.is_pinned());
