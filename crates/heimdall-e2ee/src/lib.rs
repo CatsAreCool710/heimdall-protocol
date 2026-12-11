@@ -1235,8 +1235,8 @@ pub struct Opened {
     /// still holds that epoch's keys. Any member could claim another's
     /// place, so this is a hint; signed notes say who is talking.
     pub sender: Option<Member>,
-    /// For a frame or message of a past epoch: when this device saw
-    /// that epoch end (seconds since 1970). A message signed later than
+    /// For a frame or message of a past epoch, live or stored: when this
+    /// device saw that epoch end (seconds since 1970). A message signed later than
     /// that, give or take clock drift, was not sent in that epoch: someone
     /// who kept its keys made it. `None` for the current epoch.
     pub ended: Option<i64>,
@@ -2711,10 +2711,19 @@ impl Device {
             .ok()
             .and_then(|leaf| keys.members.get(&leaf))
             .cloned();
+        // A frame of an epoch that is over is marked so, as stored ones
+        // are: whoever kept that epoch's keys could have sealed it since.
+        let ended = (epoch != g.mls.epoch().as_u64()).then(|| {
+            archived(conn, room, epoch)
+                .iter()
+                .filter_map(|a| a.ended)
+                .max()
+                .unwrap_or_else(now_secs)
+        });
         Ok(Opened {
             payload: media.payload().to_vec(),
             sender,
-            ended: None,
+            ended,
             counter,
         })
     }

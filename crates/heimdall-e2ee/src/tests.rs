@@ -392,7 +392,13 @@ async fn audio_from_the_last_epoch_still_plays() {
     join(&mut server, &mut sam);
     server.catch_up(&mut bo);
     assert_eq!(bo.epoch(&room()), Some(2));
-    assert_eq!(bo.decrypt(&room(), &in_flight).unwrap().payload, b"late");
+    let late = bo.decrypt(&room(), &in_flight).unwrap();
+    assert_eq!(late.payload, b"late");
+    // It plays, marked as from an epoch that is over.
+    assert!(late.ended.is_some());
+    server.catch_up(&mut kim);
+    let now = kim.encrypt(&room(), b"now").unwrap();
+    assert_eq!(bo.decrypt(&room(), &now).unwrap().ended, None);
 }
 
 #[test]
