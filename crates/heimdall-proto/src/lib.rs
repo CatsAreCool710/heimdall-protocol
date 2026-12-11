@@ -95,9 +95,11 @@ pub const MAX_FRAME: usize = 1024 * 1024;
 /// Opus is always coded at 48 kHz mono.
 pub const SAMPLE_RATE: u32 = 48_000;
 /// Length of the shortest audio frame the apps send. An Opus packet says
-/// its own length, from 20 to 120 ms: on a slow connection the apps send
-/// 60 ms ones, a third as many. The server cannot tell, as audio is
-/// sealed, so it counts frames as the shortest and caps bytes too.
+/// its own length, from 20 to 120 ms: at low quality the apps send 60 ms
+/// ones, a third as many, and at very low quality 60 ms Codec2 packets
+/// (the codec is named in the turn's sealed note). The server cannot
+/// tell, as audio is sealed, so it counts frames as the shortest and caps
+/// bytes too.
 pub const FRAME_MS: u32 = 20;
 /// Samples in one 20 ms mono frame at 48 kHz.
 pub const FRAME_SAMPLES: usize = (SAMPLE_RATE / 1000 * FRAME_MS) as usize;
