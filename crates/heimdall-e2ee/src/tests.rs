@@ -1177,6 +1177,38 @@ async fn removals_by_other_accounts_are_reported() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_removal_under_a_borrowed_address_is_reported() {
+    let (mut accounts, mut server) = (Accounts::default(), Server::default());
+    let mut bo = started(&mut accounts, &mut server, "bo@example.org").await;
+    let mut kim = accounts.device("kim@example.org").await;
+    join(&mut server, &mut kim);
+    server.catch_up(&mut bo);
+    // A device that claims Kim's address with a certificate of its own...
+    let mut fake = Device::open(None).await.unwrap();
+    fake.bind("kim@example.org").await.unwrap();
+    fake.set_secret(AccountSecret::generate()).await.unwrap();
+    join(&mut server, &mut fake);
+    server.catch_up(&mut bo);
+    server.catch_up(&mut kim);
+    // ...takes Kim's real device out. It is not Kim's account doing so.
+    let real = kim.id().to_string();
+    let removal = fake
+        .tidy(&lobby(), &|m| m.device != real)
+        .unwrap()
+        .expect("a commit");
+    let epoch = server.commit(&removal).expect("accepted");
+    fake.accepted(&room(), epoch).unwrap();
+    assert_eq!(
+        bo.apply(&lobby(), removal.epoch, &removal.commit).unwrap(),
+        Applied::Merged
+    );
+    let reported = bo.take_removals();
+    assert_eq!(reported.len(), 1);
+    assert_eq!(reported[0].target.device, real);
+    assert!(!reported[0].target.same_account(&reported[0].by));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_key_store_of_another_layout_is_not_opened() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("keys.db");

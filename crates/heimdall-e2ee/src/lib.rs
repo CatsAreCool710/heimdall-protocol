@@ -1014,6 +1014,12 @@ pub struct Member {
 }
 
 impl Member {
+    /// Whether `other` is a device of the same account: the same address,
+    /// vouched for by the same identity key.
+    pub fn same_account(&self, other: &Member) -> bool {
+        self.address == other.address && self.identity_key == other.identity_key
+    }
+
     /// Checks a note this member's device signed for `room` with
     /// [`Device::sign`].
     pub fn verify(&self, room: &str, message: &[u8], signature: &[u8]) -> bool {
@@ -1104,7 +1110,9 @@ fn check_commit(
     }
     // Who it takes out. A member whose credential does not check out may
     // be removed by anyone, and an account may always remove its own
-    // devices; every other removal is reported.
+    // devices; every other removal is reported. The same account means the
+    // same address and the same identity key: anyone can claim an address
+    // with a certificate of their own, and must not pass for its owner.
     let mut removals = Vec::new();
     if let Some(by) = by {
         for remove in staged.remove_proposals() {
@@ -1112,7 +1120,7 @@ fn check_commit(
                 .member_at(remove.remove_proposal().removed())
                 .and_then(|m| Member::check(room, &m));
             if let Some(target) = target
-                && target.address != by.address
+                && !target.same_account(&by)
             {
                 removals.push(Removal {
                     room: room.to_string(),
@@ -1993,6 +2001,7 @@ impl Device {
     ) -> anyhow::Result<Option<Commit>> {
         let id = room.id();
         let (address, me) = (self.address.clone(), self.id.clone());
+        let identity_key = self.secret.as_ref().map(AccountSecret::identity_key);
         let Device {
             groups,
             conn,
@@ -2011,8 +2020,14 @@ impl Device {
             .members()
             .filter(|m| m.index != own)
             .filter(|m| match Member::check(&id, m) {
+                // An old place of this device: its own address, identity
+                // key and device id. One that only claims them is for
+                // `keep` to judge.
                 Some(member) => {
-                    (member.address == address && member.device == me) || !keep(&member)
+                    (member.address == address
+                        && Some(&member.identity_key) == identity_key.as_ref()
+                        && member.device == me)
+                        || !keep(&member)
                 }
                 None => true,
             })
