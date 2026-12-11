@@ -616,6 +616,13 @@ pub enum ClientMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device: Option<i64>,
     },
+    /// End this connection's own login: its device token stops working
+    /// and the server closes the connection. The device's certificate
+    /// stays, unlike with `ForgetDevice`, so messages are still sealed to
+    /// it. For a login that was only kept while an app was open, when
+    /// the app closes. Nothing happens on a connection that did not log
+    /// in with a device token and was not given one.
+    EndLogin,
     /// Ask which devices stay logged in to this account; answered with
     /// `DeviceList`.
     ListDevices,
@@ -1072,6 +1079,7 @@ impl std::fmt::Debug for ClientMessage {
                 .debug_struct("ForgetDevice")
                 .field("device", device)
                 .finish(),
+            ClientMessage::EndLogin => f.write_str("EndLogin"),
             ClientMessage::ListDevices => f.write_str("ListDevices"),
             ClientMessage::Invite { request } => {
                 f.debug_struct("Invite").field("request", request).finish()
@@ -2681,6 +2689,7 @@ mod tests {
             ClientMessage::from_json(r#"{"type":"forget_device"}"#).unwrap(),
             ClientMessage::ForgetDevice { device: None }
         );
+        assert_eq!(ClientMessage::EndLogin.to_json(), r#"{"type":"end_login"}"#);
         let forget = ClientMessage::ForgetDevice { device: Some(4) };
         assert_eq!(forget.to_json(), r#"{"type":"forget_device","device":4}"#);
         let invite = ClientMessage::Invite {
