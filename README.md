@@ -28,7 +28,7 @@ private or to reach anyone when it matters. It's written with AI help; see
   (version, commit, protocol commit), for their build scripts.
 - `crates/heimdall-e2ee`: end-to-end encryption for clients: account
   secrets and device linking, MLS groups (RFC 9420), SFrame audio
-  (RFC 9605), invitations, recovery keys, safety words, sealed profiles
+  (RFC 9605), invites, recovery keys, safety words, sealed profiles
   (display names and status messages) and counting who can hear a
   conversation. The server does not use it, only its tests do, to act as
   real clients.
@@ -45,7 +45,7 @@ can be `kim@example.net` while the server lives on
 `heimdall.example.net`. Clients find it through
 `https://example.net/.well-known/heimdall`, which names the server's QUIC
 port and certificate and its WebSocket fallback, so users only type their
-address. Channel rules are signed by the channel's admins with their own
+address. Channel rules are signed by the channel's owners and admins with their own
 identity keys and name people by full address, so members can check them
 without trusting the server.
 

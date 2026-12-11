@@ -1,8 +1,8 @@
 # Privacy design
 
 Heimdall is built so that the people running a server cannot hear what is
-said or read what is kept for you: audio, invitations, your lists and your
-keys are end-to-end encrypted. Like a Matrix or Mastodon server, it does
+said or read what is kept for you: audio, invites, your lists and your
+keys are end-to-end encrypted. Like most chat servers, it does
 know who has an account, which conversations they are in and when they
 talk. This page says what the server keeps and sees, and why.
 `docs/encryption.md` covers the encryption itself.
@@ -12,22 +12,22 @@ talk. This page says what the server keeps and sees, and why.
 | Kept | Why |
 |---|---|
 | Accounts: name, an OPAQUE record of the password, admin, disabled | To log in. The record is not a hash the server could test guesses against on its own: see Passwords. |
-| Second factors, if turned on: the authenticator app's secret, passkeys' public keys and names, hashes of unused backup codes | To ask for them at login. Off unless the person turns them on. |
+| Two-step verification, if turned on: the authenticator app's secret, passkeys' public keys and names, hashes of unused backup codes | To ask for them at login. Off unless the person turns them on. |
 | Logins waiting to be approved with a short code: a hash of the waiting side's secret, the code, the app asking, for up to 15 minutes | So an app (or a browser) can be let in from another device. |
 | Each account's public identity key, its devices' certificates and its signed device list | So others can find a person's devices and check them. The list is kept as the account signed it; the server cannot change it. |
-| Each account's vault: one encrypted blob | Contacts, channels, verification, status, display name, profile key and each conversation's mute and read-aloud switches, readable only by the account's own devices. |
+| Each account's vault: one encrypted blob | Contacts, channels, verification, status, display name, profile key and each conversation's Mute notifications, Mute voice, volume, pin and read-aloud settings, readable only by the account's own devices. |
 | Each account's profile: one sealed blob | The display name and status message, sealed with the account's profile key, which only its contacts and the members of its conversations get. The server hands it out with the account's keys but cannot open it; it sees when it changes, and its size rounded up to 512 bytes. |
 | Each account's recovery copy: the account secret sealed with the recovery key | To get back in without another device. The server cannot open it. |
-| Each account's inbox: sealed notes | Contact invitations. The server sees who sent them, not what they say. |
-| Channel names, and for each channel: the signed rosters of its admins (their addresses and identity keys) and the signed rules | The public channel directory and its moderation. The rules list banned addresses; the rosters say who the admins are and which admin signed each change. |
+| Each account's inbox: sealed notes | Contact requests and channel invites. The server sees who sent them, not what they say. |
+| Channel names, and for each channel: the signed lists of its staff (owners, admins and moderators: their addresses and identity keys) and the signed rules | The public channel directory and its moderation. The rules list banned addresses; the staff lists say who has which role and which staff member signed each change. |
 | In memory only, while connected: which accounts have which rooms open | To pass conversations on, and keep banned accounts out of channels. Never stored or logged; gone when they disconnect. |
 | Rooms: an id, an encrypted MLS group, its encrypted commits, whether it can be closed | A conversation. Stored without its members' names. |
 | Room watches: a random name and a push endpoint | To wake a phone when someone talks. Stored without the account. |
-| Stored history: each room's sealed messages and recorded turns, with when, how long, how big, the epoch, and the hash of a deletion token | So devices that were away can catch up. The server cannot open them, does not store who sent them, and cannot work it out from what it stores (see Stored history). Kept only as long as the server's, the conversation's and (for contacts) both people's settings allow, then deleted. |
+| Stored history: each room's sealed text and voice messages, with when, how long, how big, the epoch, and the hash of a deletion token | So devices that were away can catch up. The server cannot open them, does not store who sent them, and cannot work it out from what it stores (see Stored history). Kept only as long as the server's, the conversation's and (for contacts) both people's settings allow, then deleted. |
 | How long each person wants contact conversations kept, if they chose: the account, the room and the setting | The shorter of the two people's choices counts. Only stored for someone who changed it, and it links them to that room. |
 | Each account's own history setting, and the last announcement it was shown | What it is given of stored history, and announcements not shown yet. |
 | Announcements and the message of the day | From the server's admins to everyone, kept a week by default. |
-| Server invitations: a hash of each code, who made it, uses left and when it expires | To let someone sign up when sign-ups are closed. The code itself is not stored, and nothing records who signed up with which invitation. |
+| Server invites: a hash of each code, who created it, uses left and when it expires | To let someone sign up when sign-ups are closed. The code itself is not stored, and nothing records who signed up with which invite. |
 | Each device that stays logged in: a hash of its token, the name it gave, when it logged in and was last used | So you can see your devices and log one out. |
 
 It does not store contact lists, channel memberships, who created what,
@@ -39,8 +39,8 @@ By default (`[logging] addresses = "failures"`) a client's IP address is
 logged only for failed logins, for tools like fail2ban; `"none"` drops even
 that. Rooms are never logged, and the sample nginx config turns its access
 log off for `/ws`. The app keeps
-its own diagnostic log on your computer only (Settings, Diagnostics: off,
-normal or detailed), never with keys, passwords or audio.
+its own diagnostic log on your computer only (File, Settings, Diagnostics:
+off, normal, detailed or everything), never with keys, passwords or audio.
 
 ## Passwords
 
@@ -92,25 +92,26 @@ relay such as Tor. What is said stays end-to-end encrypted either way.
   conversations or bring one back. Apps remember the newest version they
   saw for each contact and refuse an older list.
 - **Adding a device**: log in on the new device. It shows an 8-digit code.
-  On a device you already use, choose *Link a device* and type the code. The
+  On a device you already use, choose *File, Link a device* and type the code. The
   two run SPAKE2 over the server with that code, and the old device sends
   the account secret encrypted with the key they agree on. The server only
   passes the messages on and, without the code, gets one guess at most; a
   wrong guess shows as a failed link.
 - **Recovery key**: twelve words shown once when the account is made (and
-  again whenever you make a new one, *File, Make a new recovery key*).
+  again whenever you create a new one, *File, Account, Keys and devices,
+  Create a new recovery key*).
   Typed on a new device, they restore the account secret from a sealed copy
   the server keeps but cannot open. Keep them private: they do the same for
   anyone.
-- **Lost or stolen device**: on a device you still have, choose *Change
-  keys and unlink other devices*. A new account secret is made and your
+- **Lost or stolen device**: on a device you still have, choose *File,
+  Account, Keys and devices, Change keys and unlink other devices*. A new account secret is made and your
   lists are kept, sealed with it; every other device and browser is logged
   out and must be linked again; a new recovery key is made, since the old
   one may be with the lost device. Contacts are told your keys changed.
-- **No other device and no recovery key**: choose *Start over*. A new account secret is
+- **No other device and no recovery key**: choose *Start over with new keys*. A new account secret is
   made. Contacts and channels in the old vault are gone, and your contacts
-  are told your safety key changed.
-- **Logging out for good** deletes the device's keys, its history and
+  are told your keys changed (so your safety words change).
+- **Logging out** deletes the device's keys, its history and
   its certificate, and takes it off the device list. Others take it out
   of every conversation the next time they look.
 - **On the device**, the keys and the device's own history are kept in
@@ -125,7 +126,7 @@ relay such as Tor. What is said stays end-to-end encrypted either way.
 
 - Adding a contact is just typing their address. The app looks them up in
   the directory, remembers their identity
-  key the first time ("trust on first use", as SSH does), makes a room for
+  key the first time ("trust on first use"), makes a room for
   the two of you, and leaves a sealed invitation in their inbox.
 - The invitation is sealed to their inbox key (`crypto_box` sealed box) and
   signed with your identity key. The server sees who left a note for whom,
@@ -222,7 +223,7 @@ A room is one conversation: a channel, or two contacts.
   Taking out a member that passes these checks achieves nothing: it
   joins again, and everyone is told who did it. Devices also renew their
   own keys in each group about once a week, and after every 100 messages
-  or turns they send.
+  or voice messages they send.
 - **Presence and status** travel inside rooms, sealed with the group's keys
   like audio, and only once every member of the group checks out. The
   server only says that a connection opened or left a room, and not even
@@ -232,12 +233,12 @@ A room is one conversation: a channel, or two contacts.
   checks above, online or not, visible or not. The app shows it ("4 can
   hear, 2 online", the online part from the presence notes), lists them
   with their devices and whether you verified them, says who joined or
-  left as the group changes, and can say it as your turn starts. Before you
+  left as the group changes, and can say it as you start talking. Before you
   talk in an invite-only conversation that someone unverified joined since
   you last spoke there, it warns you first; in a contact's conversation it
   warns plainly of anyone in the group besides the two of you.
 - **Talk**: the server keeps one talker per room, as before, and passes on
-  a sealed note saying who it is; it knows whose connection has the floor.
+  a sealed note saying who it is; it knows whose connection is talking.
 
 ## Stored history
 
@@ -252,16 +253,16 @@ server can do its job with:
   messages cannot be tied to one sender by it. A reply names the message
   it answers only inside the sealed message, so the server does not learn
   which messages are replies, or to what.
-- **A recorded turn** is the talker's sealed note and the sealed audio
+- **A voice message** is the talker's sealed note and the sealed audio
   frames. Each frame is wrapped once more by the sender, so the part that
   names the sender's place in the group is hidden. What can be read is one
   byte of the epoch number in front of each frame, the frames' sizes (all
   the same), how many there are and when they came.
 - So stored history shows when things were said in a room, how long a
-  turn was and roughly how long a message, and in which epoch, but not
+  voice message was and roughly how long a message, and in which epoch, but not
   who said what, nor whether two items came from the same person.
 
-That is about what is **stored**. While a message or turn is being sent,
+That is about what is **stored**. While a text or voice message is being sent,
 the server knows which connection it comes from, as it must to pass it on
 (see What the server sees). A server that set out to write that down
 could; Heimdall's server does not, and what it stores cannot be used to
@@ -284,16 +285,16 @@ the account's devices, since the inbox is the account's own.
   have. Whether they turned on an authenticator app or passkeys, and when
   a passkey was last used. Not their password.
 - Who is in which conversation while connected, so who talks with whom,
-  and when and for how long someone talks. Who leaves an invitation for
+  and when and for how long someone talks. Who leaves an invite or contact request for
   whom.
-- Public channels' names, rules and admins (their addresses and identity
-  keys, and which admin signed each change of rules or admins), and who
+- Public channels' names, rules and staff (their addresses and identity
+  keys, and which staff member signed each change of rules or staff), and who
   is in them.
-- That an invite-only channel exists, its admins and rules, and who is
-  in it while connected, but not its name. Invitations to it are sealed.
+- That an invite-only channel exists, its staff and rules, and who is
+  in it while connected, but not its name. Invites to it are sealed.
   When a channel moves to a new key, the server knows which room it came
   from and went to, so it can tell the two are the same channel.
-- When a conversation's stored messages and turns were sent and how big
+- When a conversation's stored text and voice messages were sent and how big
   they are, for as long as they are kept (see Stored history). Live, as
   with talk, it sees who sends a message or a nudge to which room.
 - When a device changes a group: joins, takes a device out, or renews its

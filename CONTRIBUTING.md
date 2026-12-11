@@ -16,7 +16,7 @@ For the lint checks, install [gitleaks](https://github.com/gitleaks/gitleaks),
 [actionlint](https://github.com/rhysd/actionlint) if you can; the hooks and
 `scripts/check.sh` use them when they are there.
 
-## Licence
+## License
 
 Contributions are under the Apache License, version 2.0, as the protocol
 crates are. See the README.

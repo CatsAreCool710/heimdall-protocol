@@ -36,7 +36,7 @@ what the server sees or what is encrypted, `privacy.md` and
 
 - **Privacy.** The server must never be able to hear or read what people
   say, or see their lists or keys. It knows who talks to whom and when,
-  like a Matrix server; content stays end-to-end encrypted (MLS for
+  like other chat servers; content stays end-to-end encrypted (MLS for
   groups, SFrame for audio). Admins cannot snoop, by design. Never log
   conversation content, keys, passwords, tokens or login links.
 - **Deniability as in other MLS apps.** Voice is deniable; text and notes

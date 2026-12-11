@@ -364,7 +364,7 @@ show. `privacy.md` will say so.
 
 A channel's admins are not the server's admins: they are members who run
 the channel. They can act in the channel
-(ban, kick, delete a stored item), so a report about a member's behaviour
+(ban, kick, delete a stored item), so a report about a member's behavior
 in a channel is often best sent to them.
 
 - The dialog's "Also send to General's admins" sends the same report, as
@@ -625,10 +625,10 @@ as above, and is the same in the desktop app, CLI and TUI.
 - The Review step is a read-only text field, so a screen reader reads it
 line by line, and every line is a full sentence that makes sense alone.
 - Items read as they do in the history list ("Kim, 14:05: get lost"),
-with their tick state, so the reporter recognises them.
+with their tick state, so the reporter recognizes them.
 - Each voice item can be played from the dialog, exactly as it will be
 sent.
-- Nothing in the flow is only colour, position or a sound. Report sent
+- Nothing in the flow is only color, position or a sound. Report sent
 and failed are both spoken, and failure says why and keeps a draft.
 - Words: "report", "block", "mute", "warning", "suspended", "kept out of
 public channels". Not "flag", "strike" or "ban" for server actions:

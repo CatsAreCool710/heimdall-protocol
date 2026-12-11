@@ -298,7 +298,7 @@ first time:
   Anyone who can run programs as you while you are logged in can ask the
   credential store for the key, as with any app's saved logins.
 - Where there is no credential store (a computer without a desktop, such
-  as a server or a Raspberry Pi over SSH), for a portable copy, and for a
+  as a server or a small board computer reached over the network), for a portable copy, and for a
   key store kept somewhere other than the app's data folder, the key is in
   a file beside the key store (`NAME.db.key`) that only your user can read
   (mode 0600, in a folder of mode 0700, on Unix). That keeps other users

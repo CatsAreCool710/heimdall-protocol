@@ -9,7 +9,7 @@ commit messages by [git-cliff](https://git-cliff.org); versions follow
 The first version of the protocol shared by the server and the apps:
 
 - One logged-in connection per device, carrying the account and its
-  conversations. Like a Matrix server, the server knows who is in which
+  conversations. Like other chat servers, the server knows who is in which
   room, so it can keep banned accounts out; what is said stays end-to-end
   encrypted. (An earlier draft kept conversations on an anonymous
   connection let in with blind passes; it was dropped.)
