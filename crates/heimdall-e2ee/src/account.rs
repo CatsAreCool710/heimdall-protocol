@@ -20,6 +20,8 @@ use sha2::{Digest, Sha256, Sha512};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use zeroize::Zeroizing;
 
+use crate::profile::ProfileShare;
+
 /// A key derived from a secret, wiped from memory when dropped.
 pub(crate) fn derive(secret: &[u8], label: &str) -> Zeroizing<[u8; 32]> {
     let mut out = Zeroizing::new([0u8; 32]);
@@ -103,7 +105,7 @@ impl AccountSecret {
         &self.0
     }
 
-    fn identity(&self) -> SigningKey {
+    pub(crate) fn identity(&self) -> SigningKey {
         SigningKey::from_bytes(&derive(&self.0, "heimdall identity key v1"))
     }
 
@@ -246,7 +248,8 @@ impl AccountSecret {
 
     /// Writes an invitation from this account (`from`) to `to`, whose keys
     /// are `their_keys`, to the room with key `room_key`, sealed so that only
-    /// `to`'s devices can read it and nobody can tell who sent it.
+    /// `to`'s devices can read it and nobody can tell who sent it. With
+    /// `profile`, it also gives `to` this account's profile key.
     pub fn invite(
         &self,
         from: &str,
@@ -254,6 +257,7 @@ impl AccountSecret {
         their_keys: &IdentityInfo,
         room_key: &[u8; 32],
         channel: Option<&str>,
+        profile: Option<&ProfileShare>,
     ) -> anyhow::Result<Vec<u8>> {
         if !their_keys.verify() {
             bail!("{to}'s published keys do not check out");
@@ -264,7 +268,9 @@ impl AccountSecret {
             .unwrap_or(0);
         let signature = self
             .identity()
-            .sign(&Invite::signed_message(from, to, time, room_key, channel))
+            .sign(&Invite::signed_message(
+                from, to, time, room_key, channel, profile,
+            ))
             .to_bytes()
             .to_vec();
         let invite = Invite {
@@ -274,6 +280,7 @@ impl AccountSecret {
             identity: self.identity_info(),
             room_key: to_b64(room_key),
             channel: channel.map(str::to_string),
+            profile: profile.cloned(),
             signature: to_b64(&signature),
         };
         let key =
@@ -308,6 +315,7 @@ impl AccountSecret {
                     invite.time,
                     &*room_key,
                     invite.channel.as_deref(),
+                    invite.profile.as_ref(),
                 ),
                 &signature,
             )
@@ -335,6 +343,10 @@ pub struct Invite {
     /// channel's; otherwise it is a contact conversation's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+    /// The sender's profile key and the version of their profile, so
+    /// `to` can read their display name and status message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<ProfileShare>,
     signature: String,
 }
 
@@ -345,16 +357,25 @@ impl Invite {
         time: u64,
         room_key: &[u8],
         channel: Option<&str>,
+        profile: Option<&ProfileShare>,
     ) -> Vec<u8> {
-        // With a channel the list is one value longer, so an invitation to
-        // talk is never taken for one to a channel.
+        // Always the same fields, each with its length: an empty channel is
+        // none (a channel's name is never empty), so an invitation to talk
+        // is never taken for one to a channel; an empty profile is none.
         let (from, to) = (address_form(from), address_form(to));
         let time = time.to_be_bytes();
-        let mut fields: Vec<&[u8]> = vec![from.as_bytes(), to.as_bytes(), &time, room_key];
-        if let Some(channel) = channel {
-            fields.push(channel.as_bytes());
-        }
-        signed("invitation", &fields)
+        let profile = profile.map(ProfileShare::signed_bytes).unwrap_or_default();
+        signed(
+            "invitation",
+            &[
+                from.as_bytes(),
+                to.as_bytes(),
+                &time,
+                room_key,
+                channel.unwrap_or_default().as_bytes(),
+                &profile,
+            ],
+        )
     }
 
     pub fn room_key(&self) -> Option<[u8; 32]> {
@@ -370,6 +391,7 @@ impl std::fmt::Debug for Invite {
             .field("time", &self.time)
             .field("identity", &self.identity)
             .field("channel", &self.channel)
+            .field("profile", &self.profile)
             .finish_non_exhaustive()
     }
 }
@@ -534,7 +556,14 @@ mod tests {
         let sam = AccountSecret::generate();
         let room = random32();
         let sealed = kim
-            .invite("kim@a.org", "sam@a.org", &sam.identity_info(), &room, None)
+            .invite(
+                "kim@a.org",
+                "sam@a.org",
+                &sam.identity_info(),
+                &room,
+                None,
+                None,
+            )
             .unwrap();
         let invite = sam.open_invite("sam@a.org", &sealed).unwrap();
         assert_eq!(invite.from, "kim@a.org");
@@ -553,11 +582,57 @@ mod tests {
                 &sam.identity_info(),
                 &room,
                 Some("Book club"),
+                None,
             )
             .unwrap();
         let invite = sam.open_invite("sam@a.org", &sealed).unwrap();
         assert_eq!(invite.channel.as_deref(), Some("Book club"));
         assert_eq!(invite.room_key(), Some(room));
+        assert_eq!(invite.profile, None);
+
+        // One that gives Kim's profile key carries it, signed.
+        let share = ProfileShare::generate(4);
+        let sealed = kim
+            .invite(
+                "kim@a.org",
+                "sam@a.org",
+                &sam.identity_info(),
+                &room,
+                None,
+                Some(&share),
+            )
+            .unwrap();
+        let invite = sam.open_invite("sam@a.org", &sealed).unwrap();
+        assert_eq!(invite.profile, Some(share.clone()));
+        let shown = format!("{invite:?}");
+        assert!(shown.contains("version: 4"), "{shown}");
+    }
+
+    #[test]
+    fn a_profile_key_cannot_be_swapped_into_an_invitation() {
+        let kim = AccountSecret::generate();
+        let sam = AccountSecret::generate();
+        let room = random32();
+        let sealed = kim
+            .invite(
+                "kim@a.org",
+                "sam@a.org",
+                &sam.identity_info(),
+                &room,
+                None,
+                Some(&ProfileShare::generate(1)),
+            )
+            .unwrap();
+        let mut invite = sam.open_invite("sam@a.org", &sealed).unwrap();
+        invite.profile = Some(ProfileShare::generate(2));
+        let sealed = BoxPublic::from_slice(&sam.identity_info().inbox_key)
+            .unwrap()
+            .seal(
+                &mut rand::rngs::OsRng,
+                &serde_json::to_vec(&invite).unwrap(),
+            )
+            .unwrap();
+        assert!(sam.open_invite("sam@a.org", &sealed).is_err());
     }
 
     #[test]
@@ -575,6 +650,7 @@ mod tests {
                 time,
                 &room,
                 None,
+                None,
             ))
             .to_bytes();
         let invite = Invite {
@@ -584,6 +660,7 @@ mod tests {
             identity: kim.identity_info(),
             room_key: to_b64(&room),
             channel: Some("Lobby".into()),
+            profile: None,
             signature: to_b64(&signature),
         };
         let sealed = BoxPublic::from_slice(&sam.identity_info().inbox_key)

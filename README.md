@@ -26,8 +26,10 @@ private or to reach anyone when it matters. It's written with AI help; see
   sides: the apps and the web pages run the client, the server the rest.
 - `crates/heimdall-e2ee`: end-to-end encryption for clients: account
   secrets and device linking, MLS groups (RFC 9420), SFrame audio
-  (RFC 9605), invitations, recovery keys and safety words. The
-  server does not use it, only its tests do, to act as real clients.
+  (RFC 9605), invitations, recovery keys, safety words, sealed profiles
+  (display names and status messages) and counting who can hear a
+  conversation. The server does not use it, only its tests do, to act as
+  real clients.
 - `docs/encryption.md`: how the encryption works.
 - `docs/privacy.md`: what the server can and cannot see.
 - `docs/login.md`: logging in: passwords (OPAQUE), second factors,

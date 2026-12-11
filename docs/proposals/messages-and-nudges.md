@@ -157,7 +157,7 @@ size cap.
 - **Unread counts** appear in the conversations list ("General, 2 online,
   3 unread").
 - **Read aloud** can be turned off for one conversation (its context menu)
-  or for all (Options), as other push-to-talk apps allow. Muting a
+  or for all (Settings), as other push-to-talk apps allow. Muting a
   conversation (see Mute) also stops it being read.
 - **Text and talk:** sending a message never interrupts a talk turn, and an
   incoming message's sound is mixed over voice like the other sounds.
@@ -295,7 +295,7 @@ a number of messages and of voice turns per conversation, a size, an
 age, or nothing. Besides that:
 
 - **Clear history**, for one conversation or all, in the history list's
-  context menu and in Options. Logging out for good deletes it with the
+  context menu and in Settings. Logging out for good deletes it with the
   keys.
 - With device history set to none, the list shows only this session's
   items and what the server still holds.
@@ -551,13 +551,25 @@ Changed:
 - **Contact conversations' settings**: each person's choice is stored with
   their account and the room, so it links them to it (see the privacy
   page). The shorter of the two counts.
+- **Mute and read aloud, per conversation**: both are kept in the vault,
+  so every device of the account follows them. Mute makes a
+  conversation's messages and nudges silent (no sound, nothing spoken, no
+  nudge shown); they are still kept. "Read aloud" is on, off, or follows
+  the app's own setting (Settings, Speech, "Read messages out", on by
+  default). In the desktop app they are in Conversations, Mute
+  (Ctrl+Shift+U) and Mute and read aloud; in the terminal clients `channel
+  mute`, `channel unmute`, `channel read on|off|default` and the same under
+  `contact`. A muted or not-read conversation's messages are not printed
+  as they come in the terminal clients either; its history shows them.
+- **The device's own history limits** are settings on each computer:
+  Settings, History in the desktop app, and `settings set history-messages`,
+  `history-turns` and `history-megabytes` in the terminal clients. The
+  defaults stay 10,000 messages and 1,000 turns per conversation, and 200
+  MB in all. The Options menu became File, Settings (this computer) and
+  File, Account (every device).
 
 Not done yet:
 
 - Replies (`reply_to`): messages can be answered, but the answer does not
   point at the one it answers.
-- Per-conversation mute and "read aloud" switches; for now Options, "Read
-  messages out" is for every conversation, and solo narrows it.
-- Setting the device's own history limits in the apps (the defaults are
-  10,000 messages and 1,000 turns per conversation, and 200 MB in all).
 - Federation: stored history is per server; servers do not exchange it yet.

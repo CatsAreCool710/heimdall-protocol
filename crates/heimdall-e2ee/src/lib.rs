@@ -4,6 +4,9 @@
 //!   from it: the identity key that certifies devices, the inbox key that
 //!   invitations are sealed to, the vault key, linking new devices, and
 //!   safety words.
+//! * [`audience`]: who can hear a conversation, counted from its group.
+//! * [`profile`]: display names and status messages, sealed with a
+//!   profile key the account shares with its contacts and fellow members.
 //! * [`room`]: room keys, which name a conversation to the server, prove
 //!   membership, and seal what the server keeps.
 //! * [`Device`]: this install's keys and its MLS groups, one per room, with
@@ -42,6 +45,8 @@
 //! place, so a [`Device`] must be used from a multi-threaded Tokio runtime.
 
 pub mod account;
+pub mod audience;
+pub mod profile;
 pub mod room;
 
 use std::collections::{HashMap, VecDeque};
@@ -64,6 +69,7 @@ use openmls::prelude::*;
 use openmls_basic_credential::SignatureKeyPair;
 use openmls_rust_crypto::RustCrypto;
 use openmls_sqlx_storage::{Codec, SqliteStorageProvider};
+pub use profile::{Profile, ProfileShare, open_profile};
 pub use room::RoomKey;
 use serde::{Deserialize, Serialize};
 use sframe::error::SframeError;

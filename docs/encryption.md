@@ -583,6 +583,56 @@ them by signature, not by trusting the server that holds them.
 **Solo** is on the device only: while it is on, turns in other
 conversations are not played or announced.
 
+## Profiles
+
+An account's display name and status message are its **profile**
+(`heimdall_e2ee::profile`). The account keeps a random 32-byte **profile
+key** and a version number in its vault. To publish, a device signs the
+address, the version and the profile (JSON) with the account's identity key
+(`"Heimdall 1.0 profile"`), pads the signed profile with spaces to a
+multiple of 512 bytes, so its size says little, and seals it with
+XChaCha20-Poly1305 under a key derived from the profile key (HKDF-SHA256,
+`"heimdall profile v1"`), bound to the address as associated data
+(`"Heimdall 1.0 profile seal"`). The server stores the sealed bytes, at
+most 2 KiB, and hands them out with the account's directory entry; the
+server forgets them when the account's keys change.
+
+The profile key and its version reach:
+
+- **contacts**, in the contact invitation, whose identity-key signature
+  covers them, so nobody can swap in a key of their own;
+- **members of each conversation**, in the presence notes sealed for its
+  group (`profile` beside the availability).
+
+A device opens a profile only with a key it was given for that address,
+checks the identity-key signature and the address, and keeps the newest
+version it opened: a version lower than one seen is refused, and one
+higher than the profile it has makes it fetch the profile again. A new
+display name or status message is a new version under the same key. When
+a contact is removed, the account moves to a new key, re-seals the profile
+and passes the key on in a new invitation to each remaining contact and in
+its rooms' presence notes, so the removed contact cannot open what it says
+from then on.
+
+An invisible account posts no presence notes, so the members of its
+channels who are not its contacts get the key only once it shows itself
+again; until then they see its address.
+
+## Who can hear
+
+Each device counts a conversation's listeners from its own copy of the MLS
+group (`heimdall_e2ee::audience`): the distinct accounts, other than its
+own, that have a device in the group whose credential passes the checks of
+Who belongs. That is everyone who gets the keys to what is said, online or
+not and invisible or not; the server's word plays no part. The online
+count is a hint from the presence notes. Comparing the accounts in the
+group before and after each commit tells who joined and who left. A device
+remembers who was in each invite-only conversation when its account last
+spoke there, and warns before the next turn if an account it has not
+verified joined since. In a contact's conversation any account besides the
+two of you is named in a warning; such a device is also one that fails Who
+belongs, so it is taken out.
+
 ## Echo
 
 The Echo test contact uses a random key made at login that never leaves the
@@ -598,6 +648,13 @@ them.
   audio that looks like another's. Who is talking comes from a signed note
   with the request to talk. Text is signed message by message by the
   sending device, so it cannot be passed off as someone else's.
+- Text messages and notes (talk, presence, status, nudges) are not
+  deniable, as in other MLS apps: anyone they were sent to can show a
+  third party, with the signatures, that your account's device sent them.
+  Voice is deniable: any member holds the keys that made it. Heimdall adds
+  nothing that proves authorship, and abuse reports carry no signatures
+  (see `proposals/reporting.md`). This is revisited if a deniability
+  extension for MLS is standardised.
 - The server sees which accounts are in which room while connected, and
   when and for how long someone talks there (see `privacy.md`).
 - A member who leaves a channel deletes its keys but stays listed in the
@@ -650,6 +707,14 @@ them.
 - A public channel is open to anyone who knows its name, the server's
   operator included: its room key comes from the name. Bans keep people
   out, but not the server itself.
+- Someone who had your profile key keeps it until it changes, which
+  happens when you remove a contact. A member who leaves a channel can
+  still open your profile until then, and so can anyone who left your
+  conversations, though they get no new versions from presence notes.
+- "Can hear" counts a device that left a public channel until someone takes
+  it out of the group (see above), as it is still in the group.
+- Being invisible hides presence from the others in your rooms, not from
+  the server, and not your membership: your devices stay in the groups.
 
 ## Possible next steps
 

@@ -15,7 +15,8 @@ talk. This page says what the server keeps and sees, and why.
 | Second factors, if turned on: the authenticator app's secret, passkeys' public keys and names, hashes of unused backup codes | To ask for them at login. Off unless the person turns them on. |
 | Logins waiting to be approved with a short code: a hash of the waiting side's secret, the code, the app asking, for up to 15 minutes | So an app (or a browser) can be let in from another device. |
 | Each account's public identity key, its devices' certificates and its signed device list | So others can find a person's devices and check them. The list is kept as the account signed it; the server cannot change it. |
-| Each account's vault: one encrypted blob | Contacts, channels, verification and status, readable only by the account's own devices. |
+| Each account's vault: one encrypted blob | Contacts, channels, verification, status, display name, profile key and each conversation's mute and read-aloud switches, readable only by the account's own devices. |
+| Each account's profile: one sealed blob | The display name and status message, sealed with the account's profile key, which only its contacts and the members of its conversations get. The server hands it out with the account's keys but cannot open it; it sees when it changes, and its size rounded up to 512 bytes. |
 | Each account's recovery copy: the account secret sealed with the recovery key | To get back in without another device. The server cannot open it. |
 | Each account's inbox: sealed notes | Contact invitations. The server sees who sent them, not what they say. |
 | Channel names, and for each channel: the signed rosters of its admins (their addresses and identity keys) and the signed rules | The public channel directory and its moderation. The rules list banned addresses; the rosters say who the admins are and which admin signed each change. |
@@ -38,8 +39,8 @@ By default (`[logging] addresses = "failures"`) a client's IP address is
 logged only for failed logins, for tools like fail2ban; `"none"` drops even
 that. Rooms are never logged, and the sample nginx config turns its access
 log off for `/ws`. The app keeps
-its own diagnostic log on your computer only (Options menu: off, normal or
-detailed), never with keys, passwords or audio.
+its own diagnostic log on your computer only (Settings, Diagnostics: off,
+normal or detailed), never with keys, passwords or audio.
 
 ## Passwords
 
@@ -144,7 +145,45 @@ relay such as Tor. What is said stays end-to-end encrypted either way.
   the encrypted group meanwhile; only what everyone can check (the
   directory, device lists, a channel's rules) takes a device out of a
   group.
-- Removing a contact closes your room with them.
+- Removing a contact closes your room with them, and the account moves to
+  a new profile key (see Profiles), so they cannot read what your profile
+  says from then on.
+
+## Profiles
+
+- Each account may have a **display name** and a one-line **status
+  message**. Both go in its **profile**, sealed (XChaCha20-Poly1305) with
+  the account's **profile key**, which is in its vault, so every device of
+  the account has it. The profile is signed with the identity key, so a
+  key holder cannot forge someone else's, and carries a version that only
+  goes up, so an older one handed back is refused.
+- The sealed profile is kept by the server, which gives it out with the
+  account's keys. The **profile key** goes, with its version, to each
+  contact in the signed invitation that starts the conversation, and to the
+  members of each conversation inside the presence notes sealed for its
+  group. So the server knows only the address; contacts and fellow members
+  see the name and message. A device keeps the profiles it opened, so a
+  name still shows while its owner is offline.
+- Names and messages are shown as plain text on one line, cut to 64 and
+  100 characters, with control characters taken out, as with other text
+  that others send.
+- When a contact is removed, the account makes a new profile key and gives
+  it, in a new invitation or in presence notes, to everyone else. Members
+  of a public channel get it like anyone in a group; someone who leaves a
+  channel keeps the key they had until the next time the key changes.
+
+## Availability and being invisible
+
+- Available, away and busy go in the sealed presence notes; the server
+  never sees them.
+- **Invisible** shows you as offline: your devices post no presence notes
+  and no status message, and they ask the server not to tell the others in
+  your rooms that your connection opened or left them, so the online
+  counts leave you out. Talking or writing still shows you for that
+  moment. What invisible does not hide: the server still knows you are
+  connected and which rooms you have open, as for anyone, and the members
+  of your conversations still see you in their groups and count you among
+  those who can hear.
 
 ## Rooms
 
@@ -185,7 +224,17 @@ A room is one conversation: a channel, or two contacts.
   or turns they send.
 - **Presence and status** travel inside rooms, sealed with the group's keys
   like audio, and only once every member of the group checks out. The
-  server only says that a connection opened or left a room.
+  server only says that a connection opened or left a room, and not even
+  that for an invisible one.
+- **Who can hear** a conversation is counted on each device from its own
+  copy of the group: every account with a device in it that passes the
+  checks above, online or not, visible or not. The app shows it ("4 can
+  hear, 2 online", the online part from the presence notes), lists them
+  with their devices and whether you verified them, says who joined or
+  left as the group changes, and can say it as your turn starts. Before you
+  talk in an invite-only conversation that someone unverified joined since
+  you last spoke there, it warns you first; in a contact's conversation it
+  warns plainly of anyone in the group besides the two of you.
 - **Talk**: the server keeps one talker per room, as before, and passes on
   a sealed note saying who it is; it knows whose connection has the floor.
 
@@ -247,8 +296,8 @@ the account's devices, since the inbox is the account's own.
 - When a device changes a group: joins, takes a device out, or renews its
   own keys. In a public channel, whose room key it can work out, also
   which devices of which accounts are in the group.
-- Not what anyone says, their lists, their status, or their keys: those are
-  sealed on the devices. A server that could read the vault or the audio
+- Not what anyone says, their lists, their status, display name or status
+  message, or their keys: those are sealed on the devices. A server that could read the vault or the audio
   would need the account's own devices to give their keys away.
 - Channels' welcome messages are sealed for members; only their hash is
   in the rules. In a public channel the server could still join and read

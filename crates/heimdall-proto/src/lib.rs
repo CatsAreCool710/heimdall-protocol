@@ -129,11 +129,19 @@ pub enum Target {
 }
 
 /// A channel in your list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelInfo {
     pub name: String,
-    /// Members of the channel who are online right now, including you.
+    /// Other members who said they are online here right now, not counting
+    /// you: a hint, since it rests on who the server says has the room
+    /// open, and leaves out anyone invisible.
     pub online: u32,
+    /// Other accounts that can hear what is said here, not counting you:
+    /// those whose devices are in the channel's encrypted group and pass
+    /// the membership checks, counted on this device from the group itself,
+    /// not from anything the server says. Invisible members count.
+    #[serde(default)]
+    pub can_hear: u32,
     /// This account is one of the channel's admins: it may kick, ban and
     /// set the channel's rules, signing with its own identity key.
     #[serde(default)]
@@ -141,12 +149,25 @@ pub struct ChannelInfo {
     /// Invite-only: its members invite others; it is not in the directory.
     #[serde(default)]
     pub private: bool,
+    /// Muted on this account: its messages and nudges are kept but make
+    /// no sound and are not spoken.
+    #[serde(default)]
+    pub muted: bool,
+    /// Whether its messages are read aloud as they come: `None` follows
+    /// the app's own setting for every conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_aloud: Option<bool>,
 }
 
 /// A person in your contact list.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContactInfo {
     pub name: String,
+    /// The name they chose to be shown by, from their encrypted profile,
+    /// once they shared it. Their address stays how they are reached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// Whether they are online: never while they are invisible.
     pub online: bool,
     /// Whether they have added you back. You can only talk if they have.
     pub mutual: bool,
@@ -156,6 +177,23 @@ pub struct ContactInfo {
     /// You compared safety words with them and marked them verified.
     #[serde(default)]
     pub verified: bool,
+    /// Whether they can hear what you say to them: a device of theirs is
+    /// in your conversation's encrypted group and checks out.
+    #[serde(default)]
+    pub can_hear: bool,
+    /// Accounts other than the two of you whose devices are in your
+    /// conversation's encrypted group, by address. There should be none:
+    /// the app takes them out, and sends nothing while they are there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub strangers: Vec<String>,
+    /// Muted on this account: its messages and nudges are kept but make
+    /// no sound and are not spoken.
+    #[serde(default)]
+    pub muted: bool,
+    /// Whether its messages are read aloud as they come: `None` follows
+    /// the app's own setting for every conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub read_aloud: Option<bool>,
 }
 
 /// How available someone is. Set by the person (or their app, say after
@@ -168,6 +206,12 @@ pub enum Availability {
     Away,
     /// Do not disturb.
     Busy,
+    /// Connected, but shown to contacts as offline: no presence note, no
+    /// status message, no "came online". The device still listens, and
+    /// counts among those who can hear in its conversations; talking or
+    /// writing shows who it is for that moment. The server still knows it
+    /// is connected, and members of a group still see its devices in it.
+    Invisible,
 }
 
 impl Availability {
@@ -176,22 +220,32 @@ impl Availability {
             Availability::Available => "available",
             Availability::Away => "away",
             Availability::Busy => "busy",
+            Availability::Invisible => "invisible",
         }
     }
 }
 
-/// Someone's status: availability plus an optional short message.
+/// Someone's status: availability plus an optional short message. The
+/// availability travels in presence notes sealed for each conversation's
+/// group; the message is part of the person's encrypted profile.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct Status {
     #[serde(default)]
     pub availability: Availability,
-    /// Free text, such as "driving". Empty for none.
+    /// Free text on one line, such as "driving". Empty for none.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub message: String,
 }
 
 /// Longest status message, in characters.
 pub const MAX_STATUS_MESSAGE: usize = 100;
+
+/// Longest display name, in characters.
+pub const MAX_DISPLAY_NAME: usize = 64;
+
+/// Largest sealed profile the server keeps ([`ClientMessage::SetProfile`]),
+/// in bytes.
+pub const MAX_PROFILE: usize = 2048;
 
 /// How much history is kept: text messages and voice turns, each as a
 /// number per conversation and an age, whichever is reached first. Zero
@@ -653,6 +707,17 @@ pub enum ClientMessage {
     /// server to keep for it: the person's level of [`Retention`]. Kept with
     /// the account; answered with `Keep`.
     SetKeep { keep: Retention },
+    /// Publish the account's profile (its display name and status
+    /// message), sealed with the account's profile key, which only its
+    /// devices, contacts and fellow members hold, and signed inside the
+    /// seal by its identity key. The server keeps it as it came, replacing
+    /// the last, and hands it out with the account's directory entry
+    /// ([`RoomEvent::DirectoryEntry`]); it cannot open it. At most
+    /// [`MAX_PROFILE`] bytes. Answered with `ProfileSaved`.
+    SetProfile {
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        data: Vec<u8>,
+    },
     /// Talk to Echo.
     EchoStart,
     /// Stop talking to Echo; the playback follows.
@@ -810,6 +875,8 @@ pub enum ServerMessage {
     Keep {
         keep: Retention,
     },
+    /// Answer to `SetProfile`: the sealed profile is kept.
+    ProfileSaved,
     Error {
         message: String,
     },
@@ -1042,6 +1109,10 @@ impl std::fmt::Debug for ClientMessage {
             ClientMessage::SetKeep { keep } => {
                 f.debug_struct("SetKeep").field("keep", keep).finish()
             }
+            ClientMessage::SetProfile { data } => f
+                .debug_struct("SetProfile")
+                .field("data", &data.len())
+                .finish(),
             ClientMessage::EchoStart => f.write_str("EchoStart"),
             ClientMessage::EchoEnd => f.write_str("EchoEnd"),
             ClientMessage::Room { request } => {
@@ -1159,6 +1230,7 @@ impl std::fmt::Debug for ServerMessage {
                 .finish(),
             ServerMessage::Motd { motd } => f.debug_struct("Motd").field("motd", motd).finish(),
             ServerMessage::Keep { keep } => f.debug_struct("Keep").field("keep", keep).finish(),
+            ServerMessage::ProfileSaved => f.write_str("ProfileSaved"),
             ServerMessage::Error { message } => {
                 f.debug_struct("Error").field("message", message).finish()
             }
@@ -1326,6 +1398,15 @@ pub enum RoomRequest {
     },
     /// Stop following a room.
     Leave { room: String },
+    /// Show this connection to the others in its rooms, or hide it: for
+    /// an account that is invisible. While hidden, opening or leaving a
+    /// room sends no `Joined` or `Left` to the room's other connections,
+    /// and `Opened` leaves this connection out of `others`; hiding sends
+    /// `Left` for it to each room it has open, and showing it again
+    /// `Joined`. Its posts, turns and messages still say which connection
+    /// sent them, so talking or writing shows it for that moment. The
+    /// server itself still knows it is connected and in which rooms.
+    Visibility { hidden: bool },
     /// Delete a closable room for everyone, as when a contact is removed.
     Close { room: String },
     /// Ask for the group's state: the commits since `from_epoch` if they are
@@ -1512,6 +1593,14 @@ pub enum RoomEvent {
         /// The account's own signed list of its devices, if it has one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device_list: Option<SignedDeviceList>,
+        /// The account's sealed profile ([`ClientMessage::SetProfile`]),
+        /// if it published one: only those given its profile key open it.
+        #[serde(
+            default,
+            skip_serializing_if = "Option::is_none",
+            with = "serde_with::As::<Option<crate::B64>>"
+        )]
+        profile: Option<Vec<u8>>,
     },
     /// Answer to `ChannelFind` and `ChannelCreate`: `name` is the channel as
     /// stored, `None` if there is none (or, for create, it was taken).
@@ -2609,6 +2698,61 @@ mod tests {
         for m in answers {
             assert_eq!(ServerMessage::from_json(&m.to_json()).unwrap(), m);
         }
+    }
+
+    #[test]
+    fn profiles_visibility_and_invisible() {
+        let set = ClientMessage::SetProfile { data: vec![7; 40] };
+        assert_eq!(ClientMessage::from_json(&set.to_json()).unwrap(), set);
+        // Logs show how big a profile is, never what it holds.
+        assert_eq!(format!("{set:?}"), "SetProfile { data: 40 }");
+        let saved = ServerMessage::ProfileSaved;
+        assert_eq!(saved.to_json(), r#"{"type":"profile_saved"}"#);
+        let entry = RoomEvent::DirectoryEntry {
+            name: "kim".into(),
+            identity: None,
+            devices: vec![],
+            device_list: None,
+            profile: Some(vec![1, 2, 3]),
+        };
+        let wrapped = ServerMessage::Room { event: entry };
+        assert_eq!(
+            ServerMessage::from_json(&wrapped.to_json()).unwrap(),
+            wrapped
+        );
+        // No profile: the field is left out, and reads back as none.
+        let bare = ServerMessage::Room {
+            event: RoomEvent::DirectoryEntry {
+                name: "kim".into(),
+                identity: None,
+                devices: vec![],
+                device_list: None,
+                profile: None,
+            },
+        };
+        assert!(!bare.to_json().contains("profile"));
+        let hide = ClientMessage::Room {
+            request: RoomRequest::Visibility { hidden: true },
+        };
+        assert_eq!(
+            hide.to_json(),
+            r#"{"type":"room","request":{"type":"visibility","hidden":true}}"#
+        );
+        assert_eq!(ClientMessage::from_json(&hide.to_json()).unwrap(), hide);
+        let invisible = Status {
+            availability: Availability::Invisible,
+            message: String::new(),
+        };
+        assert_eq!(
+            serde_json::to_string(&invisible).unwrap(),
+            r#"{"availability":"invisible"}"#
+        );
+        assert_eq!(Availability::Invisible.label(), "invisible");
+        // Lists written before can_hear and display names still read.
+        let contact: ContactInfo =
+            serde_json::from_str(r#"{"name":"kim","online":true,"mutual":true}"#).unwrap();
+        assert_eq!(contact.display_name, None);
+        assert!(!contact.can_hear && contact.strangers.is_empty());
     }
 
     #[test]
