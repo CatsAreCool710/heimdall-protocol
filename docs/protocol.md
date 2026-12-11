@@ -125,6 +125,27 @@ the account's published keys and devices, the message of the day, and the
 history limits. Right after, it sends the room `ready` event with the
 challenge that opens rooms.
 
+## When the server stops
+
+A server that is stopped on purpose (to be restarted or updated) tells
+every connection first:
+
+```json
+{"type":"restarting","seconds":10}
+```
+
+`seconds` is the server's guess at how long until it is back. It then ends
+any talk turn in progress, as if the talker had let go, and closes the
+connection: a WebSocket with close code 1001 (going away), a QUIC
+connection with application error code 1001.
+
+An app that gets `restarting` keeps its session, waits that long, then
+connects and logs in again with the device's kept login (`token_login`).
+A connection that ends without it (a crash, a lost network) is treated the
+same way, without the wait. Either way the app tries again with growing
+pauses until it is back in, and gives up only when the server refuses the
+login itself or speaks another protocol version.
+
 ## Message families
 
 These are the groups of messages in `ClientMessage` (client to server) and
@@ -142,7 +163,7 @@ These are the groups of messages in `ClientMessage` (client to server) and
 | Push | UnifiedPush or Web Push subscriptions for phones that are not connected (`push_subscribe`, `push_unsubscribe`). |
 | Server invitations | Codes that let someone sign up (`invite`: create, list, revoke). |
 | Administration | For server admins (`admin`): the sign-up setting and requests, disabling and enabling accounts, announcements and the message of the day. |
-| From the server | Announcements, the message of the day, notices, and errors. |
+| From the server | Announcements, the message of the day, notices, errors, and `restarting` (below). |
 
 ### Rooms
 

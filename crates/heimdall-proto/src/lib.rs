@@ -868,6 +868,14 @@ pub enum ServerMessage {
     Notice {
         message: String,
     },
+    /// The server is stopping, to be restarted or updated: it closes the
+    /// connection right after (the WebSocket with code 1001, going away).
+    /// `seconds` is its guess at how long until it is back. Apps keep the
+    /// session, wait that long, then connect and log in again with the
+    /// device's kept login.
+    Restarting {
+        seconds: u32,
+    },
     /// This connection's server admin rights changed while it was logged
     /// in (an admin gave or took them). Offer administration, or stop.
     AdminChanged {
@@ -1233,6 +1241,10 @@ impl std::fmt::Debug for ServerMessage {
             ServerMessage::Notice { message } => {
                 f.debug_struct("Notice").field("message", message).finish()
             }
+            ServerMessage::Restarting { seconds } => f
+                .debug_struct("Restarting")
+                .field("seconds", seconds)
+                .finish(),
             ServerMessage::AdminChanged { admin } => f
                 .debug_struct("AdminChanged")
                 .field("admin", admin)
@@ -2522,6 +2534,14 @@ mod tests {
         assert!(!valid_room("short"));
         assert!(valid_key_device("0123456789abcdef"));
         assert!(!valid_key_device("has space in it"));
+    }
+
+    #[test]
+    fn restarting_json_shape() {
+        let msg = ServerMessage::Restarting { seconds: 10 };
+        assert_eq!(msg.to_json(), r#"{"type":"restarting","seconds":10}"#);
+        assert_eq!(ServerMessage::from_json(&msg.to_json()).unwrap(), msg);
+        assert_eq!(format!("{msg:?}"), "Restarting { seconds: 10 }");
     }
 
     #[test]
