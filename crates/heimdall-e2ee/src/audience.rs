@@ -70,57 +70,60 @@ mod tests {
     #[test]
     fn listeners_are_accounts_not_devices_and_never_you() {
         let members = [
-            member("kim@a.org", "k1"),
-            member("kim@a.org", "k2"),
-            member("sam@a.org", "s1"),
-            member("sam@a.org", "s2"),
-            member("bo@a.org", "b1"),
-            member("eve@b.org", "e1"),
+            member("kim@a.example", "k1"),
+            member("kim@a.example", "k2"),
+            member("sam@a.example", "s1"),
+            member("sam@a.example", "s2"),
+            member("bo@a.example", "b1"),
+            member("eve@b.example", "e1"),
         ];
         // Eve does not pass the checks (say, banned): she does not count.
-        let heard = listeners(&members, "kim@a.org", |m| m.address != "eve@b.org");
+        let heard = listeners(&members, "kim@a.example", |m| m.address != "eve@b.example");
         assert_eq!(
             heard,
             vec![
                 Listener {
-                    address: "bo@a.org".into(),
+                    address: "bo@a.example".into(),
                     devices: 1
                 },
                 Listener {
-                    address: "sam@a.org".into(),
+                    address: "sam@a.example".into(),
                     devices: 2
                 },
             ]
         );
         // Only devices that count are counted.
-        let heard = listeners(&members, "kim@a.org", |m| m.device != "s2");
+        let heard = listeners(&members, "kim@a.example", |m| m.device != "s2");
         assert_eq!(heard.iter().map(|l| l.devices).sum::<u32>(), 3);
-        assert!(listeners(&members[..2], "kim@a.org", |_| true).is_empty());
+        assert!(listeners(&members[..2], "kim@a.example", |_| true).is_empty());
     }
 
     #[test]
     fn joins_and_leaves_are_by_account() {
         let before = accounts(
             &[
-                member("kim@a.org", "k1"),
-                member("sam@a.org", "s1"),
-                member("bo@a.org", "b1"),
+                member("kim@a.example", "k1"),
+                member("sam@a.example", "s1"),
+                member("bo@a.example", "b1"),
             ],
-            "kim@a.org",
+            "kim@a.example",
         );
         // Sam adds a second device: no change. Bo leaves, Eve joins.
         let after = accounts(
             &[
-                member("kim@a.org", "k1"),
-                member("sam@a.org", "s1"),
-                member("sam@a.org", "s2"),
-                member("eve@b.org", "e1"),
+                member("kim@a.example", "k1"),
+                member("sam@a.example", "s1"),
+                member("sam@a.example", "s2"),
+                member("eve@b.example", "e1"),
             ],
-            "kim@a.org",
+            "kim@a.example",
         );
         assert_eq!(
             changes(&before, &after),
-            (vec!["eve@b.org".to_string()], vec!["bo@a.org".to_string()])
+            (
+                vec!["eve@b.example".to_string()],
+                vec!["bo@a.example".to_string()]
+            )
         );
         assert_eq!(changes(&after, &after), (vec![], vec![]));
     }

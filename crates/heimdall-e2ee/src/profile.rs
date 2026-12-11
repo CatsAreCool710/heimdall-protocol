@@ -227,27 +227,29 @@ mod tests {
     fn profiles_open_only_with_the_key_for_the_account_that_signed_them() {
         let kim = AccountSecret::generate();
         let share = ProfileShare::generate(3);
-        let sealed = kim.seal_profile("kim@a.org", &share, &sam()).unwrap();
+        let sealed = kim.seal_profile("kim@a.example", &share, &sam()).unwrap();
         // What the server keeps says nothing in the clear.
         let text = String::from_utf8_lossy(&sealed);
         assert!(!text.contains("Sam") && !text.contains("driving"));
         let (version, profile) =
-            open_profile("Kim@A.org", &kim.identity_key(), &share, &sealed).unwrap();
+            open_profile("Kim@A.Example", &kim.identity_key(), &share, &sealed).unwrap();
         assert_eq!((version, profile), (3, sam()));
 
         // Another key does not open it.
         let other = ProfileShare::generate(3);
-        assert!(open_profile("kim@a.org", &kim.identity_key(), &other, &sealed).is_err());
+        assert!(open_profile("kim@a.example", &kim.identity_key(), &other, &sealed).is_err());
         // Nor does it pass for another account's, even with the key.
-        assert!(open_profile("bo@a.org", &kim.identity_key(), &share, &sealed).is_err());
+        assert!(open_profile("bo@a.example", &kim.identity_key(), &share, &sealed).is_err());
         // Someone holding the key cannot sign a profile as Kim.
         let mallory = AccountSecret::generate();
-        let forged = mallory.seal_profile("kim@a.org", &share, &sam()).unwrap();
-        assert!(open_profile("kim@a.org", &kim.identity_key(), &share, &forged).is_err());
+        let forged = mallory
+            .seal_profile("kim@a.example", &share, &sam())
+            .unwrap();
+        assert!(open_profile("kim@a.example", &kim.identity_key(), &share, &forged).is_err());
         // A changed byte does not open.
         let mut broken = sealed.clone();
         *broken.last_mut().unwrap() ^= 1;
-        assert!(open_profile("kim@a.org", &kim.identity_key(), &share, &broken).is_err());
+        assert!(open_profile("kim@a.example", &kim.identity_key(), &share, &broken).is_err());
     }
 
     #[test]
@@ -258,20 +260,23 @@ mod tests {
             display_name: "x".repeat(MAX_DISPLAY_NAME + 1),
             status: String::new(),
         };
-        assert!(kim.seal_profile("kim@a.org", &share, &long).is_err());
+        assert!(kim.seal_profile("kim@a.example", &share, &long).is_err());
         let two_lines = Profile {
             display_name: "Sam\nJones".into(),
             status: String::new(),
         };
-        assert!(kim.seal_profile("kim@a.org", &share, &two_lines).is_err());
+        assert!(
+            kim.seal_profile("kim@a.example", &share, &two_lines)
+                .is_err()
+        );
         let longest = Profile {
             display_name: "é".repeat(MAX_DISPLAY_NAME),
             status: "s".repeat(MAX_STATUS_MESSAGE),
         };
-        let sealed = kim.seal_profile("kim@a.org", &share, &longest).unwrap();
+        let sealed = kim.seal_profile("kim@a.example", &share, &longest).unwrap();
         assert!(sealed.len() <= MAX_PROFILE);
         assert_eq!(
-            open_profile("kim@a.org", &kim.identity_key(), &share, &sealed)
+            open_profile("kim@a.example", &kim.identity_key(), &share, &sealed)
                 .unwrap()
                 .1,
             longest
@@ -283,7 +288,7 @@ mod tests {
                 display_name: name.into(),
                 status: status.into(),
             };
-            kim.seal_profile("kim@a.org", &share, &profile)
+            kim.seal_profile("kim@a.example", &share, &profile)
                 .unwrap()
                 .len()
         };

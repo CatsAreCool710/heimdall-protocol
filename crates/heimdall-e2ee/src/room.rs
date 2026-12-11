@@ -112,7 +112,7 @@ mod tests {
     fn room_keys() {
         let general = RoomKey::for_channel(" General ", "Example.org");
         assert_eq!(general, RoomKey::for_channel("general", "example.org"));
-        assert_ne!(general, RoomKey::for_channel("general", "other.org"));
+        assert_ne!(general, RoomKey::for_channel("general", "other.example"));
         // The server works the id out the same way.
         assert_eq!(
             general.id(),

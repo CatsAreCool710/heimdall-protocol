@@ -422,7 +422,7 @@ mod tests {
 
     fn admin(name: &str, k: &SigningKey) -> Admin {
         Admin {
-            address: format!("{name}@a.org"),
+            address: format!("{name}@a.example"),
             key: public(k),
         }
     }
@@ -471,7 +471,7 @@ mod tests {
             room: "r".into(),
             version: 1,
             roster: 1,
-            banned: vec!["eve@a.org".into()],
+            banned: vec!["eve@a.example".into()],
             ..Policy::default()
         };
         state.policy = Some(sign_rules(&kim, &rules));
@@ -561,7 +561,7 @@ mod tests {
                 room: "r".into(),
                 version: 9,
                 roster: 1,
-                banned: vec!["kim@a.org".into()],
+                banned: vec!["kim@a.example".into()],
                 ..Policy::default()
             },
         ));
@@ -624,13 +624,13 @@ mod tests {
     #[test]
     fn bans() {
         let mut p = Policy {
-            banned: vec!["Eve@a.org".into()],
+            banned: vec!["Eve@a.example".into()],
             ..Policy::default()
         };
-        assert!(!p.allows("eve@a.org"));
-        assert!(!p.allows("EVE@A.ORG"));
-        assert!(p.allows("kim@b.org"));
-        p.banned.push("Åsa@a.org".into());
-        assert!(!p.allows("åsa@a.org"));
+        assert!(!p.allows("eve@a.example"));
+        assert!(!p.allows("EVE@A.EXAMPLE"));
+        assert!(p.allows("kim@b.example"));
+        p.banned.push("Åsa@a.example".into());
+        assert!(!p.allows("åsa@a.example"));
     }
 }

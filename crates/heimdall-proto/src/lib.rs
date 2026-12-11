@@ -2244,7 +2244,7 @@ fn check_payload(payload: &[u8]) -> Result<(), ProtoError> {
 /// A bare name has no domain and means "on my own server".
 ///
 /// Users and channels are addressed this way so that servers can federate:
-/// `kim@example.org` and `kim@other.net` are different people.
+/// `kim@example.org` and `kim@other.example` are different people.
 pub fn split_address(address: &str) -> (&str, Option<&str>) {
     let address = address.trim();
     match address.rsplit_once('@') {
@@ -2574,8 +2574,8 @@ mod tests {
         }
         let welcome = ServerMessage::Welcome {
             name: "kim".into(),
-            address: "kim@a.org".into(),
-            domain: "a.org".into(),
+            address: "kim@a.example".into(),
+            domain: "a.example".into(),
             server: "x".into(),
             admin: false,
             device_token: Some(secret.into()),
@@ -2589,11 +2589,11 @@ mod tests {
         };
         let text = format!("{welcome:?}");
         assert!(
-            text.contains("kim@a.org") && !text.contains(secret),
+            text.contains("kim@a.example") && !text.contains(secret),
             "{text}"
         );
         let welcome =
-            ServerMessage::from_json(r#"{"type":"welcome","name":"Kim","address":"Kim@a.org","domain":"a.org","server":"x"}"#)
+            ServerMessage::from_json(r#"{"type":"welcome","name":"Kim","address":"Kim@a.example","domain":"a.example","server":"x"}"#)
                 .unwrap();
         assert!(matches!(
             welcome,
@@ -2615,11 +2615,15 @@ mod tests {
         let device = SigningKey::from_bytes(&[2; 32]);
         let key = device.verifying_key().to_bytes().to_vec();
         let signature = identity
-            .sign(&DeviceCert::signed_message("kim@a.org", "dev12345", &key))
+            .sign(&DeviceCert::signed_message(
+                "kim@a.example",
+                "dev12345",
+                &key,
+            ))
             .to_bytes()
             .to_vec();
         let cert = DeviceCert {
-            address: "kim@a.org".into(),
+            address: "kim@a.example".into(),
             device: "dev12345".into(),
             key,
             signature,
@@ -2628,7 +2632,7 @@ mod tests {
         assert!(cert.verify(&identity_key));
         assert!(!cert.verify(&device.verifying_key().to_bytes()));
         let mut moved = cert.clone();
-        moved.address = "sam@a.org".into();
+        moved.address = "sam@a.example".into();
         assert!(!moved.verify(&identity_key));
 
         let challenge = [5u8; 32];
@@ -2896,8 +2900,8 @@ mod tests {
         );
         assert_eq!(validate_domain("localhost:7373").unwrap(), "localhost:7373");
         assert!(validate_domain("bad domain").is_err());
-        assert!(validate_domain("-x.org").is_err());
-        assert!(validate_domain("x.org:99999").is_err());
+        assert!(validate_domain("-x.example").is_err());
+        assert!(validate_domain("x.example:99999").is_err());
         assert!(validate_domain("").is_err());
     }
 

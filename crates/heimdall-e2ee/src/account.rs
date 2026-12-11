@@ -557,35 +557,35 @@ mod tests {
         let room = random32();
         let sealed = kim
             .invite(
-                "kim@a.org",
-                "sam@a.org",
+                "kim@a.example",
+                "sam@a.example",
                 &sam.identity_info(),
                 &room,
                 None,
                 None,
             )
             .unwrap();
-        let invite = sam.open_invite("sam@a.org", &sealed).unwrap();
-        assert_eq!(invite.from, "kim@a.org");
+        let invite = sam.open_invite("sam@a.example", &sealed).unwrap();
+        assert_eq!(invite.from, "kim@a.example");
         assert_eq!(invite.room_key(), Some(room));
         assert_eq!(invite.identity.identity_key, kim.identity_key());
         // Not for anyone else, and not openable by anyone else.
-        assert!(sam.open_invite("bo@a.org", &sealed).is_err());
-        assert!(kim.open_invite("sam@a.org", &sealed).is_err());
+        assert!(sam.open_invite("bo@a.example", &sealed).is_err());
+        assert!(kim.open_invite("sam@a.example", &sealed).is_err());
 
         // An invitation to an invite-only channel names it, signed: the
         // name cannot be changed on the way.
         let sealed = kim
             .invite(
-                "kim@a.org",
-                "sam@a.org",
+                "kim@a.example",
+                "sam@a.example",
                 &sam.identity_info(),
                 &room,
                 Some("Book club"),
                 None,
             )
             .unwrap();
-        let invite = sam.open_invite("sam@a.org", &sealed).unwrap();
+        let invite = sam.open_invite("sam@a.example", &sealed).unwrap();
         assert_eq!(invite.channel.as_deref(), Some("Book club"));
         assert_eq!(invite.room_key(), Some(room));
         assert_eq!(invite.profile, None);
@@ -594,15 +594,15 @@ mod tests {
         let share = ProfileShare::generate(4);
         let sealed = kim
             .invite(
-                "kim@a.org",
-                "sam@a.org",
+                "kim@a.example",
+                "sam@a.example",
                 &sam.identity_info(),
                 &room,
                 None,
                 Some(&share),
             )
             .unwrap();
-        let invite = sam.open_invite("sam@a.org", &sealed).unwrap();
+        let invite = sam.open_invite("sam@a.example", &sealed).unwrap();
         assert_eq!(invite.profile, Some(share.clone()));
         let shown = format!("{invite:?}");
         assert!(shown.contains("version: 4"), "{shown}");
@@ -615,15 +615,15 @@ mod tests {
         let room = random32();
         let sealed = kim
             .invite(
-                "kim@a.org",
-                "sam@a.org",
+                "kim@a.example",
+                "sam@a.example",
                 &sam.identity_info(),
                 &room,
                 None,
                 Some(&ProfileShare::generate(1)),
             )
             .unwrap();
-        let mut invite = sam.open_invite("sam@a.org", &sealed).unwrap();
+        let mut invite = sam.open_invite("sam@a.example", &sealed).unwrap();
         invite.profile = Some(ProfileShare::generate(2));
         let sealed = BoxPublic::from_slice(&sam.identity_info().inbox_key)
             .unwrap()
@@ -632,7 +632,7 @@ mod tests {
                 &serde_json::to_vec(&invite).unwrap(),
             )
             .unwrap();
-        assert!(sam.open_invite("sam@a.org", &sealed).is_err());
+        assert!(sam.open_invite("sam@a.example", &sealed).is_err());
     }
 
     #[test]
@@ -645,8 +645,8 @@ mod tests {
         let signature = kim
             .identity()
             .sign(&Invite::signed_message(
-                "kim@a.org",
-                "sam@a.org",
+                "kim@a.example",
+                "sam@a.example",
                 time,
                 &room,
                 None,
@@ -654,8 +654,8 @@ mod tests {
             ))
             .to_bytes();
         let invite = Invite {
-            from: "kim@a.org".into(),
-            to: "sam@a.org".into(),
+            from: "kim@a.example".into(),
+            to: "sam@a.example".into(),
             time,
             identity: kim.identity_info(),
             room_key: to_b64(&room),
@@ -670,7 +670,7 @@ mod tests {
                 &serde_json::to_vec(&invite).unwrap(),
             )
             .unwrap();
-        assert!(sam.open_invite("sam@a.org", &sealed).is_err());
+        assert!(sam.open_invite("sam@a.example", &sealed).is_err());
         // And its Debug gives no key away.
         let shown = format!("{invite:?}");
         assert!(!shown.contains(&to_b64(&room)), "{shown}");
@@ -681,14 +681,14 @@ mod tests {
         let secret = AccountSecret::generate();
         let code = link_code();
         assert_eq!(code.len(), LINK_CODE_DIGITS);
-        let new = Link::start("kim@a.org", &code);
-        let old = Link::start("kim@a.org", &format!("{} {}", &code[..4], &code[4..]));
+        let new = Link::start("kim@a.example", &code);
+        let old = Link::start("kim@a.example", &format!("{} {}", &code[..4], &code[4..]));
         let (new_msg, old_msg) = (new.message.clone(), old.message.clone());
         let sealed = old.send(&new_msg, &secret).unwrap();
         assert_eq!(new.receive(&old_msg, &sealed).unwrap(), secret);
 
-        let new = Link::start("kim@a.org", &code);
-        let wrong = Link::start("kim@a.org", "00000000");
+        let new = Link::start("kim@a.example", &code);
+        let wrong = Link::start("kim@a.example", "00000000");
         let (new_msg, wrong_msg) = (new.message.clone(), wrong.message.clone());
         let sealed = wrong.send(&new_msg, &secret).unwrap();
         assert!(new.receive(&wrong_msg, &sealed).is_err());
@@ -700,7 +700,7 @@ mod tests {
         let words = recovery_key();
         assert_eq!(words.len(), 12);
         let key = words.join(" ");
-        let sealed = secret.seal_for_recovery("kim@a.org", &key).unwrap();
+        let sealed = secret.seal_for_recovery("kim@a.example", &key).unwrap();
         // Typed loosely: numbered, upper case, commas.
         let typed: String = words
             .iter()
@@ -708,51 +708,51 @@ mod tests {
             .map(|(i, w)| format!("{}. {}, ", i + 1, w.to_uppercase()))
             .collect();
         assert_eq!(
-            AccountSecret::recover("Kim@a.org", &typed, &sealed).unwrap(),
+            AccountSecret::recover("Kim@a.example", &typed, &sealed).unwrap(),
             secret
         );
-        assert!(AccountSecret::recover("bo@a.org", &key, &sealed).is_err());
+        assert!(AccountSecret::recover("bo@a.example", &key, &sealed).is_err());
         let other = recovery_key().join(" ");
-        assert!(AccountSecret::recover("kim@a.org", &other, &sealed).is_err());
-        assert!(AccountSecret::recover("kim@a.org", "not words at all", &sealed).is_err());
+        assert!(AccountSecret::recover("kim@a.example", &other, &sealed).is_err());
+        assert!(AccountSecret::recover("kim@a.example", "not words at all", &sealed).is_err());
     }
 
     #[test]
     fn safety_words_match_on_both_sides() {
         let (kim, sam) = (AccountSecret::generate(), AccountSecret::generate());
         let one = safety_words(
-            "kim@a.org",
+            "kim@a.example",
             &kim.identity_key(),
-            "Sam@a.org",
+            "Sam@a.example",
             &sam.identity_key(),
         );
         let two = safety_words(
-            "sam@a.org",
+            "sam@a.example",
             &sam.identity_key(),
-            "kim@a.org",
+            "kim@a.example",
             &kim.identity_key(),
         );
         assert_eq!(one, two);
         // In the same order on both sides, each half twelve words long.
-        assert_eq!(one[0].address, "kim@a.org");
-        assert_eq!(one[1].address, "sam@a.org");
+        assert_eq!(one[0].address, "kim@a.example");
+        assert_eq!(one[1].address, "sam@a.example");
         assert!(one.iter().all(|h| h.words.len() == SAFETY_WORDS_EACH));
         // A person's half is theirs alone: it stays when the other
         // person's key changes, and changes with their own.
         let other = AccountSecret::generate();
         let changed = safety_words(
-            "kim@a.org",
+            "kim@a.example",
             &other.identity_key(),
-            "sam@a.org",
+            "sam@a.example",
             &sam.identity_key(),
         );
         assert_ne!(changed[0], one[0]);
         assert_eq!(changed[1], one[1]);
         // The same key under another address gives other words.
         let moved = safety_words(
-            "kim@b.org",
+            "kim@b.example",
             &kim.identity_key(),
-            "sam@a.org",
+            "sam@a.example",
             &sam.identity_key(),
         );
         assert_ne!(moved[0].words, one[0].words);
@@ -763,7 +763,7 @@ mod tests {
         use heimdall_proto::moderation::{Admin, ChannelState, NextRoster};
         let (kim, bo) = (AccountSecret::generate(), AccountSecret::generate());
         let admin = |name: &str, s: &AccountSecret| Admin {
-            address: format!("{name}@a.org"),
+            address: format!("{name}@a.example"),
             key: s.identity_key(),
         };
         let first = NextRoster::first("r").roster(vec![admin("kim", &kim)]);
@@ -800,7 +800,7 @@ mod tests {
         ));
         // A signed device list opens with the account's key only.
         let list = kim.sign_device_list(
-            "kim@a.org",
+            "kim@a.example",
             1,
             vec![DeviceEntry {
                 device: "device01".into(),
@@ -818,7 +818,7 @@ mod tests {
     #[test]
     fn certificates_and_vaults() {
         let kim = AccountSecret::generate();
-        let cert = kim.certify("kim@a.org", "device01", &[3; 32]);
+        let cert = kim.certify("kim@a.example", "device01", &[3; 32]);
         assert!(cert.verify(&kim.identity_key()));
         assert!(kim.identity_info().verify());
         let sealed = kim.seal_vault(b"contacts");
