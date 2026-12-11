@@ -266,6 +266,10 @@ pub struct ContactInfo {
     /// What they set, while online.
     #[serde(default)]
     pub status: Status,
+    /// Their profile says the account is a bot: a program, such as a
+    /// bridge or a voice model, not a person.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bot: bool,
     /// You compared safety words with them and marked them verified.
     #[serde(default)]
     pub verified: bool,
@@ -892,6 +896,17 @@ pub enum ClientMessage {
         #[serde(with = "serde_with::As::<crate::B64>")]
         data: Vec<u8>,
     },
+    /// Ask to have the account marked as a bot (`bot` true), for a
+    /// program built on Heimdall such as a bridge or a voice model:
+    /// `about` tells the admins what it does and who runs it (at most
+    /// [`MAX_BOT_ABOUT`] characters), and the request waits for one to
+    /// approve it ([`AdminRequest::ApproveBot`]). `false` takes the mark,
+    /// or the request, away at once. Answered with `BotState`.
+    BotRequest {
+        bot: bool,
+        #[serde(default)]
+        about: String,
+    },
     /// Talk to Echo.
     EchoStart,
     /// Stop talking to Echo; the playback follows.
@@ -1072,6 +1087,13 @@ pub enum ServerMessage {
     },
     /// Answer to `SetProfile`: the sealed profile is kept.
     ProfileSaved,
+    /// Whether the account is marked as a bot, and whether it asked to
+    /// be and waits for an admin: after login, after `BotRequest`, and
+    /// when an admin decides.
+    BotState {
+        bot: bool,
+        pending: bool,
+    },
     Error {
         message: String,
     },
@@ -1081,6 +1103,9 @@ pub enum ServerMessage {
         signups: SignupMode,
         pending: Vec<PendingSignup>,
         accounts: Vec<AccountInfo>,
+        /// Requests to be marked as a bot, waiting.
+        #[serde(default)]
+        bots: Vec<PendingBot>,
     },
     /// Answer to `SignupFinish`: the account `address` is made, and waits
     /// for an admin to approve it. The connection closes after this.
@@ -1309,6 +1334,11 @@ impl std::fmt::Debug for ClientMessage {
                 .debug_struct("SetProfile")
                 .field("data", &data.len())
                 .finish(),
+            ClientMessage::BotRequest { bot, about } => f
+                .debug_struct("BotRequest")
+                .field("bot", bot)
+                .field("about", about)
+                .finish(),
             ClientMessage::EchoStart => f.write_str("EchoStart"),
             ClientMessage::EchoEnd => f.write_str("EchoEnd"),
             ClientMessage::Room { request } => {
@@ -1437,6 +1467,11 @@ impl std::fmt::Debug for ServerMessage {
             ServerMessage::Motd { motd } => f.debug_struct("Motd").field("motd", motd).finish(),
             ServerMessage::Keep { keep } => f.debug_struct("Keep").field("keep", keep).finish(),
             ServerMessage::ProfileSaved => f.write_str("ProfileSaved"),
+            ServerMessage::BotState { bot, pending } => f
+                .debug_struct("BotState")
+                .field("bot", bot)
+                .field("pending", pending)
+                .finish(),
             ServerMessage::Error { message } => {
                 f.debug_struct("Error").field("message", message).finish()
             }
@@ -1444,11 +1479,13 @@ impl std::fmt::Debug for ServerMessage {
                 signups,
                 pending,
                 accounts,
+                bots,
             } => f
                 .debug_struct("AdminState")
                 .field("signups", signups)
                 .field("pending", pending)
                 .field("accounts", accounts)
+                .field("bots", bots)
                 .finish(),
             ServerMessage::SignupPending { address } => f
                 .debug_struct("SignupPending")
@@ -1807,6 +1844,10 @@ pub enum RoomEvent {
             with = "serde_with::As::<Option<crate::B64>>"
         )]
         profile: Option<Vec<u8>>,
+        /// An admin approved the account as a bot: a program, not a
+        /// person.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        bot: bool,
     },
     /// Answer to `ChannelFind` and `ChannelCreate`: `name` is the channel as
     /// stored, `None` if there is none (or, for create, it was taken).
@@ -2123,6 +2164,14 @@ pub enum AdminRequest {
     Reject {
         name: String,
     },
+    /// Mark an account that asked as a bot ([`ClientMessage::BotRequest`]).
+    ApproveBot {
+        name: String,
+    },
+    /// Turn down an account's request to be a bot, or take its mark away.
+    RejectBot {
+        name: String,
+    },
     /// Stop an account from logging in, and end its sessions.
     Disable {
         name: String,
@@ -2169,7 +2218,24 @@ pub struct AccountInfo {
     pub name: String,
     pub admin: bool,
     pub disabled: bool,
+    /// Marked as a bot.
+    #[serde(default)]
+    pub bot: bool,
 }
+
+/// An account's request to be marked as a bot, waiting for an admin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingBot {
+    pub name: String,
+    /// What the bot does and who runs it, as the request said.
+    #[serde(default)]
+    pub about: String,
+    /// Unix time of the request.
+    pub requested_at: i64,
+}
+
+/// Longest description a bot request may carry, in characters.
+pub const MAX_BOT_ABOUT: usize = 500;
 
 /// A device that stays logged in to the account, in
 /// [`ServerMessage::DeviceList`].
@@ -3020,6 +3086,7 @@ mod tests {
             devices: vec![],
             device_list: None,
             profile: Some(vec![1, 2, 3]),
+            bot: false,
         };
         let wrapped = ServerMessage::Room { event: entry };
         assert_eq!(
@@ -3034,9 +3101,11 @@ mod tests {
                 devices: vec![],
                 device_list: None,
                 profile: None,
+                bot: false,
             },
         };
         assert!(!bare.to_json().contains("profile"));
+        assert!(!bare.to_json().contains("bot"));
         let hide = ClientMessage::Room {
             request: RoomRequest::Visibility { hidden: true },
         };
