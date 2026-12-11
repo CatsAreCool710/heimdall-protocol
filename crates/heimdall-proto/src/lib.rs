@@ -19,9 +19,11 @@
 //!
 //! **QUIC** (RFC 9000), the first choice, on the UDP port the discovery
 //! document gives (`quic.port`, by default [`DEFAULT_PORT`]), ALPN
-//! [`QUIC_ALPN`]. The server's certificate is its own, self-signed; the
-//! discovery document, fetched over HTTPS, gives its SHA-256
-//! (`quic.cert_sha256`, hex) and clients accept exactly that certificate.
+//! [`QUIC_ALPN`]. The server's certificate is either one from a certificate
+//! authority (Let's Encrypt, say), which clients check like any HTTPS
+//! site's, or one the server made itself: then the discovery document,
+//! fetched over HTTPS, gives its SHA-256 (`quic.cert_sha256`, hex) and
+//! clients accept exactly that certificate.
 //! The client opens one bidirectional stream and sends everything on it as
 //! frames: a 4-byte big-endian length, then a kind byte
 //! ([`FRAME_TEXT`] or [`FRAME_BINARY`]) and the message. Audio goes as QUIC

@@ -411,9 +411,11 @@ what the server is for. It is in the config (`[server] motd`, or
 `Welcome` at login.
 
 The apps read it at login only when it has changed since the last time,
-so it does not repeat every day; Help > Message of the day reads it
-again. The terminal client prints it at login when changed, and `motd`
-shows it.
+so it does not repeat every day; Help, Message of the day reads it
+again. The terminal clients print it at login when changed, and `server
+motd` shows it. Each device remembers the last one it showed (a hash of
+it, in its own encrypted history file), so a device that keeps nothing
+between sessions shows it at every login.
 
 ### A channel's welcome message
 
