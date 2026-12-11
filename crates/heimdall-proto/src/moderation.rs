@@ -61,6 +61,11 @@ pub struct Policy {
         with = "serde_with::As::<Option<crate::B64>>"
     )]
     pub welcome: Option<Vec<u8>>,
+    /// The least and most voice quality members send at here; `None`
+    /// for any. Kept to by the members' apps: the server cannot see the
+    /// audio.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<QualityRange>,
     /// Invite-only: the channel's key is random, not made from its name,
     /// so only those invited can join, and the server does not know its
     /// name. Set when the channel is made, never changed.
@@ -68,7 +73,86 @@ pub struct Policy {
     pub private: bool,
 }
 
+/// How clearly voice is sent, from least data to most. Every quality is
+/// a constant bitrate, so the size of what is sent does not follow the
+/// words.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceQuality {
+    /// Codec2 at 3,200 bit/s.
+    VeryLow,
+    /// Opus at 12 kbit/s, in 60 ms packets.
+    Low,
+    /// Opus at 24 kbit/s, in 20 ms packets.
+    #[default]
+    Standard,
+    /// Opus at 40 kbit/s, in 20 ms packets.
+    High,
+}
+
+impl VoiceQuality {
+    pub const ALL: [VoiceQuality; 4] = [
+        VoiceQuality::VeryLow,
+        VoiceQuality::Low,
+        VoiceQuality::Standard,
+        VoiceQuality::High,
+    ];
+
+    /// Its name, as written: `very-low`, `low`, `standard` or `high`.
+    pub fn name(self) -> &'static str {
+        match self {
+            VoiceQuality::VeryLow => "very-low",
+            VoiceQuality::Low => "low",
+            VoiceQuality::Standard => "standard",
+            VoiceQuality::High => "high",
+        }
+    }
+
+    /// The quality of a name, with any case, and a space or a dash.
+    pub fn named(word: &str) -> Option<Self> {
+        let word = word.trim().replace(' ', "-");
+        Self::ALL
+            .into_iter()
+            .find(|q| q.name().eq_ignore_ascii_case(&word))
+    }
+
+    /// One step less data, if there is one.
+    pub fn lower(self) -> Option<Self> {
+        let i = Self::ALL.iter().position(|q| *q == self)?;
+        i.checked_sub(1).map(|i| Self::ALL[i])
+    }
+
+    /// One step more, if there is one.
+    pub fn higher(self) -> Option<Self> {
+        let i = Self::ALL.iter().position(|q| *q == self)?;
+        Self::ALL.get(i + 1).copied()
+    }
+}
+
+/// The voice quality a channel allows ([`Policy::quality`]): from
+/// `lowest` to `highest`, both included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QualityRange {
+    pub lowest: VoiceQuality,
+    pub highest: VoiceQuality,
+}
+
+impl QualityRange {
+    /// `quality`, brought within the range. A range upside down allows
+    /// only its `lowest`.
+    pub fn keep(self, quality: VoiceQuality) -> VoiceQuality {
+        quality.min(self.highest).max(self.lowest)
+    }
+}
+
 impl Policy {
+    /// The quality to send at here, for one wanted.
+    pub fn voice_quality(&self, wanted: VoiceQuality) -> VoiceQuality {
+        self.quality.map_or(wanted, |r| r.keep(wanted))
+    }
+
     /// Whether `address` may be in the channel.
     pub fn allows(&self, address: &str) -> bool {
         !self.banned.iter().any(|b| crate::same_address(b, address))
@@ -431,6 +515,30 @@ impl ChannelState {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_channel_keeps_voice_quality_within_its_range() {
+        let mut policy = Policy::default();
+        assert_eq!(policy.voice_quality(VoiceQuality::High), VoiceQuality::High);
+        policy.quality = Some(QualityRange {
+            lowest: VoiceQuality::Low,
+            highest: VoiceQuality::Standard,
+        });
+        assert_eq!(
+            policy.voice_quality(VoiceQuality::High),
+            VoiceQuality::Standard
+        );
+        assert_eq!(
+            policy.voice_quality(VoiceQuality::VeryLow),
+            VoiceQuality::Low
+        );
+        assert_eq!(policy.voice_quality(VoiceQuality::Low), VoiceQuality::Low);
+        let json = serde_json::to_string(&policy).unwrap();
+        assert!(json.contains(r#""quality":{"lowest":"low","highest":"standard"}"#));
+        assert_eq!(VoiceQuality::named("Very low"), Some(VoiceQuality::VeryLow));
+        assert_eq!(VoiceQuality::High.higher(), None);
+        assert_eq!(VoiceQuality::Low.lower(), Some(VoiceQuality::VeryLow));
+    }
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
 

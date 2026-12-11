@@ -545,7 +545,9 @@ share.
   to the admins who stay. A channel has at most 64 admins; the server
   keeps the newest 128 rosters.
 - **Rules**: the longest turn, banned addresses, how long history is kept,
-  the welcome message's hash, and whether the channel is invite-only. The
+  the welcome message's hash, the least and most voice quality members
+  send at (kept to by their apps, as the server cannot see the audio),
+  and whether the channel is invite-only. The
   rules are a signed document with the channel's room id, a version that
   only goes up, and the number of the roster they were signed under. Only
   rules signed by an admin of the newest roster, under that roster, count,
