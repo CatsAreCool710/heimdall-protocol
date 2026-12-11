@@ -143,11 +143,6 @@ impl DeviceList {
             .iter()
             .any(|d| d.device == device && d.key == key)
     }
-
-    /// Whether a device with this id is on the list.
-    pub fn has_device(&self, device: &str) -> bool {
-        self.devices.iter().any(|d| d.device == device)
-    }
 }
 
 /// Most devices on one list.
@@ -204,7 +199,8 @@ pub fn verify_room_proof(auth_key: &[u8], challenge: &[u8], room: &str, signatur
     verify(auth_key, &room_proof_message(challenge, room), signature)
 }
 
-/// A fresh random challenge for a connection to sign.
+/// 32 fresh random bytes from the operating system: a challenge for a
+/// connection to sign, or a new key.
 pub fn random_challenge() -> [u8; 32] {
     use rand::RngCore;
     let mut out = [0u8; 32];
@@ -287,10 +283,15 @@ pub fn channel_move_message(from: &str, to: &str, version: u64) -> Vec<u8> {
 /// HKDF-SHA256 with no salt.
 pub fn derive(secret: &[u8], label: &str) -> [u8; 32] {
     let mut out = [0u8; 32];
-    hkdf::Hkdf::<sha2::Sha256>::new(None, secret)
-        .expand(label.as_bytes(), &mut out)
-        .expect("32 bytes is a valid length");
+    derive_into(secret, label, &mut out);
     out
+}
+
+/// [`derive`] into `out`, for a key kept where it is wiped after use.
+pub fn derive_into(secret: &[u8], label: &str, out: &mut [u8; 32]) {
+    hkdf::Hkdf::<sha2::Sha256>::new(None, secret)
+        .expand(label.as_bytes(), out)
+        .expect("32 bytes is a valid length");
 }
 
 /// Whether a room id looks like one: 32 bytes in base64url, 43 characters.

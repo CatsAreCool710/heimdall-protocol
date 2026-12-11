@@ -924,7 +924,7 @@ async fn deleted_secrets_leave_no_copy_in_the_files() {
     let mut device = Device::open(Some(&path)).await.unwrap();
     device.bind("kim@example.org").await.unwrap();
     let secret = AccountSecret::generate();
-    let text = hex(&secret.to_bytes());
+    let text = base16ct::lower::encode_string(&secret.to_bytes());
     device.set_secret(secret).await.unwrap();
     let files = || {
         ["", "-wal"]
@@ -942,7 +942,7 @@ async fn deleted_secrets_leave_no_copy_in_the_files() {
     assert!(!holds(&files()), "and then gone");
     // So is a secret that was replaced.
     let replaced = AccountSecret::generate();
-    let text = hex(&replaced.to_bytes());
+    let text = base16ct::lower::encode_string(&replaced.to_bytes());
     device.set_secret(replaced).await.unwrap();
     let holds = |files: &[Vec<u8>]| {
         files

@@ -6,6 +6,9 @@ use zeroize::Zeroizing;
 
 use crate::account::{derive, open, random32, seal};
 
+/// What a room's wrapping key is derived with.
+const WRAP_LABEL: &str = "heimdall room wrap v1";
+
 /// A room's key. Its id, its auth key and its wrapping key all come from it.
 /// Wiped from memory when dropped.
 #[derive(Clone, PartialEq, Eq, zeroize::Zeroize, zeroize::ZeroizeOnDrop)]
@@ -64,11 +67,7 @@ impl RoomKey {
 
     /// Seals an MLS message or GroupInfo the server will keep or pass on.
     pub fn wrap(&self, plaintext: &[u8]) -> Vec<u8> {
-        seal(
-            &self.part("heimdall room wrap v1"),
-            self.id().as_bytes(),
-            plaintext,
-        )
+        seal(&self.part(WRAP_LABEL), self.id().as_bytes(), plaintext)
     }
 
     /// Seals a GroupInfo together with the epoch it is for, so the server
@@ -76,19 +75,11 @@ impl RoomKey {
     /// an old one along with its own older epoch; [`crate::Device::join`]
     /// refuses epochs older than the device has seen.
     pub fn wrap_info(&self, epoch: u64, info: &[u8]) -> Vec<u8> {
-        seal(
-            &self.part("heimdall room wrap v1"),
-            &self.info_aad(epoch),
-            info,
-        )
+        seal(&self.part(WRAP_LABEL), &self.info_aad(epoch), info)
     }
 
     pub fn unwrap_info(&self, epoch: u64, sealed: &[u8]) -> anyhow::Result<Vec<u8>> {
-        open(
-            &self.part("heimdall room wrap v1"),
-            &self.info_aad(epoch),
-            sealed,
-        )
+        open(&self.part(WRAP_LABEL), &self.info_aad(epoch), sealed)
     }
 
     fn info_aad(&self, epoch: u64) -> Vec<u8> {
@@ -96,11 +87,7 @@ impl RoomKey {
     }
 
     pub fn unwrap(&self, sealed: &[u8]) -> anyhow::Result<Vec<u8>> {
-        open(
-            &self.part("heimdall room wrap v1"),
-            self.id().as_bytes(),
-            sealed,
-        )
+        open(&self.part(WRAP_LABEL), self.id().as_bytes(), sealed)
     }
 }
 

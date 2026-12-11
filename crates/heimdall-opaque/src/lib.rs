@@ -218,10 +218,7 @@ impl ServerKey {
     pub fn fingerprint(&self) -> String {
         use sha2::Digest;
         let public = self.0.keypair().public().serialize();
-        sha2::Sha256::digest(public)[..16]
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect()
+        base16ct::lower::encode_string(&sha2::Sha256::digest(public)[..16])
     }
 }
 

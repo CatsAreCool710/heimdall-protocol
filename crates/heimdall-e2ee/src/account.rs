@@ -13,21 +13,19 @@ use ed25519_dalek::{Signer, SigningKey};
 use heimdall_proto::keys::{DeviceEntry, DeviceList, SignedDeviceList, signed};
 use heimdall_proto::moderation::{Policy, Roster, SignedPolicy, SignedRoster};
 use heimdall_proto::{DeviceCert, IdentityInfo, from_b64, to_b64};
-use hkdf::Hkdf;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha512};
 use spake2::{Ed25519Group, Identity, Password, Spake2};
 use zeroize::Zeroizing;
 
 use crate::profile::ProfileShare;
 
-/// A key derived from a secret, wiped from memory when dropped.
+/// A key derived from a secret ([`heimdall_proto::keys::derive_into`]),
+/// wiped from memory when dropped.
 pub(crate) fn derive(secret: &[u8], label: &str) -> Zeroizing<[u8; 32]> {
     let mut out = Zeroizing::new([0u8; 32]);
-    Hkdf::<Sha256>::new(None, secret)
-        .expand(label.as_bytes(), out.as_mut())
-        .expect("32 bytes is a valid length");
+    heimdall_proto::keys::derive_into(secret, label, &mut out);
     out
 }
 
@@ -40,11 +38,9 @@ fn secret_from(plain: Zeroizing<Vec<u8>>) -> anyhow::Result<AccountSecret> {
     Ok(AccountSecret(*bytes))
 }
 
-/// 32 random bytes.
+/// 32 random bytes from the operating system.
 pub fn random32() -> [u8; 32] {
-    let mut out = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut out);
-    out
+    heimdall_proto::keys::random_challenge()
 }
 
 /// Seals with XChaCha20-Poly1305 under a random nonce, which goes in front.
@@ -262,10 +258,7 @@ impl AccountSecret {
         if !their_keys.verify() {
             bail!("{to}'s published keys do not check out");
         }
-        let time = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+        let time = crate::now_secs().max(0) as u64;
         let signature = self
             .identity()
             .sign(&Invite::signed_message(

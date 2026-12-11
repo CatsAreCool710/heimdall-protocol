@@ -23,7 +23,6 @@ ed25519-dalek = { version = "2.2.0", features = ["rand_core"] }
 crypto_box = { version = "0.9.1", features = ["seal"] }
 chacha20poly1305 = "0.10.1"
 spake2 = "0.4.0"
-hkdf = "0.12.4"
 sha2 = "0.10.9"
 rand = "0.8.5"
 tracing = "0.1.44"

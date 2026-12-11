@@ -463,20 +463,32 @@ fn current_group_id(conn: &mut SqliteConnection, room: &str) -> Option<GroupId> 
 
 /// Notes that the room now uses group `id`, which the server took.
 fn set_current_group(conn: &mut SqliteConnection, room: &str, id: &GroupId) -> anyhow::Result<()> {
-    block(set(conn, &format!("group:{room}"), &hex(id.as_slice())))
+    block(set(
+        conn,
+        &format!("group:{room}"),
+        &base16ct::lower::encode_string(id.as_slice()),
+    ))
 }
 
 /// Notes that the room's group `id` was left behind: the room was started
 /// over, and the group is never joined again.
 fn set_left(conn: &mut SqliteConnection, id: &GroupId) -> anyhow::Result<()> {
-    block(set(conn, &format!("seen:{}", hex(id.as_slice())), LEFT))
+    block(set(
+        conn,
+        &format!("seen:{}", base16ct::lower::encode_string(id.as_slice())),
+        LEFT,
+    ))
 }
 
 /// Notes that group `id` was made or joined for the room and waits for the
 /// server. If the app stops first, it is dropped when the room is next
 /// loaded: the server never said it took it.
 fn set_unconfirmed(conn: &mut SqliteConnection, room: &str, id: &GroupId) -> anyhow::Result<()> {
-    block(set(conn, &format!("pending:{room}"), &hex(id.as_slice())))
+    block(set(
+        conn,
+        &format!("pending:{room}"),
+        &base16ct::lower::encode_string(id.as_slice()),
+    ))
 }
 
 fn clear_unconfirmed(conn: &mut SqliteConnection, room: &str) -> anyhow::Result<()> {
@@ -513,7 +525,7 @@ fn drop_unconfirmed(conn: &mut SqliteConnection, room: &str) {
 fn delete_group(conn: &mut SqliteConnection, mls: &mut MlsGroup) {
     let _ = block(
         sqlx::query("DELETE FROM heimdall_frames WHERE grp = ?")
-            .bind(hex(mls.group_id().as_slice()))
+            .bind(base16ct::lower::encode_string(mls.group_id().as_slice()))
             .execute(&mut *conn),
     );
     let storage = Storage::new(conn);
@@ -551,7 +563,10 @@ enum Seen {
 
 fn seen(conn: &mut SqliteConnection, id: &GroupId) -> anyhow::Result<Seen> {
     Ok(
-        match block(get(conn, &format!("seen:{}", hex(id.as_slice()))))? {
+        match block(get(
+            conn,
+            &format!("seen:{}", base16ct::lower::encode_string(id.as_slice())),
+        ))? {
             None => Seen::Never,
             Some(text) if text == LEFT => Seen::Left,
             Some(text) => Seen::Epoch(u64::from_str(&text).unwrap_or(0)),
@@ -566,7 +581,7 @@ fn raise_seen(conn: &mut SqliteConnection, id: &GroupId, epoch: u64) -> anyhow::
         Seen::Epoch(e) if e >= epoch => Ok(()),
         _ => block(set(
             conn,
-            &format!("seen:{}", hex(id.as_slice())),
+            &format!("seen:{}", base16ct::lower::encode_string(id.as_slice())),
             &epoch.to_string(),
         )),
     }
@@ -643,7 +658,7 @@ fn prune_heard(conn: &mut SqliteConnection, g: &Group) {
     };
     let _ = block(
         sqlx::query("DELETE FROM heimdall_frames WHERE grp = ? AND epoch < ?")
-            .bind(hex(g.mls.group_id().as_slice()))
+            .bind(base16ct::lower::encode_string(g.mls.group_id().as_slice()))
             .bind(oldest as i64)
             .execute(conn),
     );
@@ -688,8 +703,8 @@ fn note_aad(binding: &str, room: &str, epoch: u64) -> Vec<u8> {
     heimdall_proto::keys::signed(binding, &[room.as_bytes(), &epoch.to_be_bytes()])
 }
 
-/// Seconds since 1970.
-fn now_secs() -> i64 {
+/// Seconds since 1970, by this device's clock.
+pub(crate) fn now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -702,7 +717,7 @@ fn archive(conn: &mut SqliteConnection, room: &str, g: &Group) {
     let Some(keys) = g.epochs.back() else {
         return;
     };
-    let grp = hex(g.mls.group_id().as_slice());
+    let grp = base16ct::lower::encode_string(g.mls.group_id().as_slice());
     let members: Vec<&Member> = keys.members.values().collect();
     let Ok(members) = serde_json::to_string(&members) else {
         return;
@@ -967,10 +982,6 @@ impl<'a> OpenMlsProvider for Provider<'a> {
     fn rand(&self) -> &Self::RandProvider {
         self.crypto
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    base16ct::lower::encode_string(bytes)
 }
 
 /// Exactly 32 bytes of lower-case hex, decoded in constant time (these are
@@ -1269,7 +1280,7 @@ async fn has_cipher(conn: &mut SqliteConnection) -> bool {
 /// The value of SQLCipher's `key` pragma for a raw 32-byte key: for the
 /// app's other databases, which are opened with the same key.
 pub fn cipher_pragma(key: &[u8; 32]) -> Zeroizing<String> {
-    Zeroizing::new(format!("\"x'{}'\"", hex(key)))
+    Zeroizing::new(format!("\"x'{}'\"", base16ct::lower::encode_string(key)))
 }
 
 /// Whether a database error means another connection holds the lock.
@@ -1583,9 +1594,11 @@ impl Device {
         let address = get(&mut conn, "address").await?.unwrap_or_default();
         let id = match get(&mut conn, "id").await? {
             Some(id) => id,
-            None => hex(&crypto
-                .random_vec(16)
-                .map_err(|e| anyhow!("no randomness: {e:?}"))?),
+            None => base16ct::lower::encode_string(
+                &crypto
+                    .random_vec(16)
+                    .map_err(|e| anyhow!("no randomness: {e:?}"))?,
+            ),
         };
         let device_key = Zeroizing::new(
             get(&mut conn, "device_key")
@@ -1613,7 +1626,12 @@ impl Device {
             run_context(runs, rand::rngs::OsRng.next_u64())
         };
         set(&mut conn, "id", &id).await?;
-        set(&mut conn, "device_key", &Zeroizing::new(hex(&*device_key))).await?;
+        set(
+            &mut conn,
+            "device_key",
+            &Zeroizing::new(base16ct::lower::encode_string(&*device_key)),
+        )
+        .await?;
         // How long past epochs' keys are kept, as last set; what ran out
         // while the app was closed goes now.
         let windows = get(&mut conn, "history_windows")
@@ -1670,7 +1688,7 @@ impl Device {
         set(
             &mut self.conn,
             "secret",
-            &Zeroizing::new(hex(secret.as_bytes())),
+            &Zeroizing::new(base16ct::lower::encode_string(secret.as_bytes())),
         )
         .await?;
         self.secret = Some(secret);
@@ -2427,7 +2445,7 @@ impl Device {
             .and_then(|k| k.members.get(&leaf).cloned());
         let mut ended = None;
         if epoch != current {
-            let group = hex(g.mls.group_id().as_slice());
+            let group = base16ct::lower::encode_string(g.mls.group_id().as_slice());
             let (members, when) = archived_members(conn, room, &group, epoch);
             sender = sender.or_else(|| members.into_iter().find(|m| m.leaf == leaf));
             ended = Some(when.unwrap_or_else(now_secs));
@@ -2743,7 +2761,7 @@ impl Device {
         if counter >= 1 << 63 {
             return Err(anyhow!("a frame counter out of range").into());
         }
-        let group = hex(g.mls.group_id().as_slice());
+        let group = base16ct::lower::encode_string(g.mls.group_id().as_slice());
         // A key is kept only once a frame opened with it, so frames with
         // made-up key ids cannot fill the cache.
         let (media, newest) = match g.receive.get_mut(&(epoch, key_id)) {
