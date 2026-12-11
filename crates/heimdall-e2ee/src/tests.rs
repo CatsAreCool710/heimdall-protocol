@@ -1247,3 +1247,75 @@ fn a_move_signature_covers_its_rooms_and_version() {
     assert!(!check("old", "other", 7));
     assert!(!check("new", "old", 7));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_store_is_copied_before_an_update_changes_its_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("keys.db");
+    // Encrypted as the apps' are, where the build can.
+    let key = cipher_available().await.then_some([7u8; 32]);
+    let raw = |file: std::path::PathBuf| async move {
+        let mut options = SqliteConnectOptions::new().filename(file);
+        if let Some(key) = &key {
+            options = options.pragma("key", cipher_pragma(key).to_string());
+        }
+        options.connect().await.unwrap()
+    };
+
+    // A new store, and one that is up to date: nothing to copy.
+    let device = Device::open_with_key(Some(&path), key.as_ref())
+        .await
+        .unwrap();
+    let id = device.id().to_string();
+    drop(device);
+    drop(
+        Device::open_with_key(Some(&path), key.as_ref())
+            .await
+            .unwrap(),
+    );
+    assert!(store_copies(&path).is_empty());
+
+    // As an older Heimdall left it: the newest migration not run yet.
+    let mut conn = raw(path.clone()).await;
+    let last: i64 = sqlx::query_scalar("SELECT max(version) FROM _openmls_sqlx_migrations")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM _openmls_sqlx_migrations WHERE version = ?")
+        .bind(last)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    // An older copy, which the new one replaces.
+    std::fs::write(store_copy_path(&path, 1), "older").unwrap();
+
+    let device = Device::open_with_key(Some(&path), key.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(device.id(), id);
+    let copy = store_copy_path(&path, last);
+    assert_eq!(store_copies(&path), vec![copy.clone()]);
+    if key.is_some() {
+        let bytes = std::fs::read(&copy).unwrap();
+        assert!(!bytes.starts_with(b"SQLite format 3"));
+    }
+    // The copy opens with the same key, as it was before the update.
+    let mut conn = raw(copy).await;
+    let kept: String = sqlx::query_scalar("SELECT value FROM heimdall_device WHERE key = 'id'")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(kept, id);
+    let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _openmls_sqlx_migrations")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    assert!(!applied.contains(&last), "{applied:?}");
+    conn.close().await.unwrap();
+
+    // Logging out for good deletes the copy with the store.
+    device.destroy().await.unwrap();
+    assert!(store_copies(&path).is_empty());
+    assert!(!path.exists());
+}

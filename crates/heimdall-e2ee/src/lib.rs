@@ -1285,6 +1285,105 @@ impl std::fmt::Debug for Device {
     }
 }
 
+/// Where the copy of a key store made before migration `first` goes:
+/// beside it, `keys.db.before-NUMBER`.
+fn store_copy_path(path: &Path, first: i64) -> std::path::PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".before-{first}"));
+    path.with_file_name(name)
+}
+
+/// The copies made before migrations beside the key store at `path`.
+fn store_copies(path: &Path) -> Vec<std::path::PathBuf> {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{name}.before-");
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let mut found: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix(&prefix))
+                .is_some_and(|n| n.parse::<i64>().is_ok())
+        })
+        .map(|entry| entry.path())
+        .collect();
+    found.sort();
+    found
+}
+
+/// The migrations of the MLS storage that `conn` has run.
+async fn applied_store_migrations(conn: &mut SqliteConnection) -> anyhow::Result<Vec<i64>> {
+    let known: Option<String> = sqlx::query_scalar(
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_openmls_sqlx_migrations'",
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    if known.is_none() {
+        return Ok(Vec::new());
+    }
+    Ok(
+        sqlx::query_scalar("SELECT version FROM _openmls_sqlx_migrations WHERE success")
+            .fetch_all(&mut *conn)
+            .await?,
+    )
+}
+
+/// Copies a key store whose layout is about to change, so that a failed
+/// update loses no keys: with `VACUUM INTO`, which seals the copy with the
+/// store's own key under SQLCipher, to `keys.db.before-NUMBER` beside it.
+/// Only the newest copy is kept. A new store has nothing to copy.
+///
+/// The layout changes when the MLS storage library has migrations the
+/// store has not run. The library does not list them, so they are learned
+/// by running them on a store in memory.
+async fn copy_before_migrating(conn: &mut SqliteConnection, path: &Path) -> anyhow::Result<()> {
+    let applied = applied_store_migrations(conn).await?;
+    if applied.is_empty() {
+        return Ok(());
+    }
+    let mut scratch = SqliteConnection::connect("sqlite::memory:").await?;
+    Storage::new(&mut scratch)
+        .run_migrations()
+        .context("listing the key store's migrations")?;
+    let known = applied_store_migrations(&mut scratch).await?;
+    let _ = scratch.close().await;
+    let Some(first) = known.into_iter().filter(|v| !applied.contains(v)).min() else {
+        return Ok(());
+    };
+    let copy = store_copy_path(path, first);
+    // One left by an update that did not finish is replaced.
+    match std::fs::remove_file(&copy) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(e).with_context(|| format!("replacing {}", copy.display()));
+        }
+        _ => {}
+    }
+    sqlx::query("VACUUM INTO ?")
+        .bind(copy.to_string_lossy().into_owned())
+        .execute(&mut *conn)
+        .await
+        .with_context(|| {
+            format!(
+                "copying the key store to {} before updating it",
+                copy.display()
+            )
+        })?;
+    tracing::info!("copied the key store before updating its layout");
+    for old in store_copies(path).into_iter().filter(|old| *old != copy) {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
+}
+
 impl Device {
     /// Opens the key store at `path`, making it on first use, or a
     /// throwaway one in memory with `None`. Its device id is ready at once,
@@ -1360,6 +1459,9 @@ impl Device {
             }
             None => SqliteConnection::connect("sqlite::memory:").await?,
         };
+        if let Some(path) = path {
+            copy_before_migrating(&mut conn, path).await?;
+        }
         Storage::new(&mut conn)
             .run_migrations()
             .context("preparing the key store")?;
@@ -1519,6 +1621,10 @@ impl Device {
         let Device { conn, path, .. } = self;
         conn.close().await?;
         if let Some(path) = path {
+            for copy in store_copies(&path) {
+                std::fs::remove_file(&copy)
+                    .with_context(|| format!("deleting {}", copy.display()))?;
+            }
             let name = path.to_string_lossy().into_owned();
             for file in [
                 name.clone(),
