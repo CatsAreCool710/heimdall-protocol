@@ -339,6 +339,31 @@ pub const MAX_RESTART_REASON_CHARS: usize = 200;
 /// Furthest ahead a restart can be planned, in seconds: a week.
 pub const MAX_RESTART_PLAN_SECONDS: u32 = 7 * 86_400;
 
+/// How long `seconds` is, in words, for people: "10 seconds", "1 minute",
+/// "1 hour 30 minutes", "2 days 3 hours". The largest unit and the one
+/// below it, the rest left off, so a countdown read aloud stays short.
+pub fn duration_words(seconds: u32) -> String {
+    const UNITS: [(u32, &str); 4] = [
+        (86_400, "day"),
+        (3_600, "hour"),
+        (60, "minute"),
+        (1, "second"),
+    ];
+    let words = |n: u32, name: &str| format!("{n} {name}{}", if n == 1 { "" } else { "s" });
+    let Some(first) = UNITS.iter().position(|&(size, _)| seconds >= size) else {
+        return "0 seconds".into();
+    };
+    let (size, name) = UNITS[first];
+    let mut said = words(seconds / size, name);
+    if let Some(&(smaller, small_name)) = UNITS.get(first + 1) {
+        let n = seconds % size / smaller;
+        if n > 0 {
+            said = format!("{said} {}", words(n, small_name));
+        }
+    }
+    said
+}
+
 /// Most stored items one `History` or `Missed` answer holds.
 pub const MAX_HISTORY_BATCH: u32 = 200;
 
@@ -2586,6 +2611,19 @@ mod tests {
         assert_eq!(msg.to_json(), r#"{"type":"restarting","seconds":10}"#);
         assert_eq!(ServerMessage::from_json(&msg.to_json()).unwrap(), msg);
         assert_eq!(format!("{msg:?}"), "Restarting { seconds: 10 }");
+    }
+
+    #[test]
+    fn durations_in_words() {
+        assert_eq!(duration_words(0), "0 seconds");
+        assert_eq!(duration_words(1), "1 second");
+        assert_eq!(duration_words(10), "10 seconds");
+        assert_eq!(duration_words(60), "1 minute");
+        assert_eq!(duration_words(300), "5 minutes");
+        assert_eq!(duration_words(90), "1 minute 30 seconds");
+        assert_eq!(duration_words(5_400), "1 hour 30 minutes");
+        assert_eq!(duration_words(3_601), "1 hour");
+        assert_eq!(duration_words(183_600), "2 days 3 hours");
     }
 
     #[test]
