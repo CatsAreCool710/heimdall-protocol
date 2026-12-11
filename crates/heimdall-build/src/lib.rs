@@ -16,7 +16,7 @@
 //! | `HEIMDALL_BUILD` | `57`: the number of commits leading to this one |
 //! | `HEIMDALL_COMMIT` | `b3861fa1c2d3`, or `unknown` |
 //! | `HEIMDALL_COMMIT_DATE` | `2026-12-10`, or empty |
-//! | `HEIMDALL_MODIFIED` | `true` when tracked files had changes on top |
+//! | `HEIMDALL_MODIFIED` | `true` when tracked files had changes on top (not a PKGBUILD, which makepkg rewrites) |
 //! | `HEIMDALL_PROTOCOL_COMMIT` | the protocol submodule's commit, or empty |
 //! | `HEIMDALL_BUILD_INFO` | all of it on one line, for reports and logs |
 //!
@@ -146,7 +146,6 @@ fn from_git() -> Option<Commit> {
         .sha(false)
         .commit_date(true)
         .commit_count(true)
-        .dirty(false)
         .build()
         .ok()?;
     let mut out = Vec::new();
@@ -175,10 +174,26 @@ fn from_git() -> Option<Commit> {
         sha: Some(sha),
         date: value("VERGEN_GIT_COMMIT_DATE"),
         count: value("VERGEN_GIT_COMMIT_COUNT").and_then(|c| c.parse().ok()),
-        modified: value("VERGEN_GIT_DIRTY").is_some_and(|d| d == "true"),
+        modified: modified(),
         // The commit the submodule is pinned at, where there is one.
         protocol: git(&["rev-parse", "HEAD:protocol"]),
     })
+}
+
+/// Whether tracked files have changes on top of the commit that could
+/// change the program. Not a PKGBUILD: makepkg writes the package version
+/// into its own PKGBUILD as it builds, which would otherwise mark every
+/// package as changed.
+fn modified() -> bool {
+    git(&[
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+        "--",
+        ":(top)",
+        ":(top,exclude,glob)**/PKGBUILD",
+    ])
+    .is_some()
 }
 
 /// The commit from a source archive's `BUILD-INFO`, found beside the crate
