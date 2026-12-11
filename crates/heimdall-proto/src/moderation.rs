@@ -14,6 +14,13 @@
 //!   roster, and say which roster that is. Their version goes up with
 //!   every change.
 //!
+//! Each admin on a roster has a [`Level`]: owners do everything, admins
+//! run the channel's settings and its moderators, moderators keep order.
+//! The chain enforces it: a roster signed by an admin changes only
+//! moderators, one signed by a moderator is not taken at all, and every
+//! roster names at least one owner. Rules ([`Policy`]) are signed by an
+//! admin or an owner, and never ban anyone above their signer.
+//!
 //! A member remembers the newest roster it accepted ([`RosterPin`]) and
 //! follows the chain from there, so a server cannot put admins of its own
 //! in. The first time a member sees a channel it takes the chain it is
@@ -186,21 +193,31 @@ impl SignedPolicy {
         signed("channel rules", &[policy])
     }
 
-    /// The rules, if one of `admins` signed them, as rules under roster
-    /// number `roster`.
+    /// The rules, if one of `admins` at the level of admin or owner signed
+    /// them, as rules under roster number `roster`, banning nobody above
+    /// their signer.
     pub fn open(&self, admins: &[Admin], roster: u64) -> Option<Policy> {
-        if !admins.iter().any(|a| a.key == self.by)
-            || !verify(
-                &self.by,
-                &Self::signed_message(&self.policy),
-                &self.signature,
-            )
-        {
+        let signer = admins
+            .iter()
+            .find(|a| a.key == self.by)
+            .filter(|a| a.level >= Level::Admin)?;
+        if !verify(
+            &self.by,
+            &Self::signed_message(&self.policy),
+            &self.signature,
+        ) {
             return None;
         }
         serde_json::from_slice::<Policy>(&self.policy)
             .ok()
             .filter(|p| p.roster == roster)
+            .filter(|p| {
+                !p.banned.iter().any(|banned| {
+                    admins
+                        .iter()
+                        .any(|a| a.level > signer.level && crate::same_address(&a.address, banned))
+                })
+            })
     }
 
     /// The version these rules say they are, signed or not.
@@ -209,14 +226,57 @@ impl SignedPolicy {
     }
 }
 
-/// One admin of a channel.
+/// What one of a channel's staff may do, from least to most. Nobody acts
+/// on someone above them.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    /// Puts a connection out of the room, deletes a message or turn, and
+    /// talks over someone.
+    Moderator,
+    /// That, and bans, the channel's settings (longest turn, history,
+    /// voice quality, welcome), and choosing its moderators.
+    Admin,
+    /// Everything: choosing its admins and owners, moving it (to make it
+    /// invite-only or public), and closing it. Those on a roster without
+    /// a level, from before levels, are owners.
+    #[default]
+    Owner,
+}
+
+impl Level {
+    pub const ALL: [Level; 3] = [Level::Moderator, Level::Admin, Level::Owner];
+
+    /// Its name, as written and as typed.
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Moderator => "moderator",
+            Level::Admin => "admin",
+            Level::Owner => "owner",
+        }
+    }
+
+    /// The level of a name, in any case.
+    pub fn named(word: &str) -> Option<Level> {
+        let word = word.trim();
+        Self::ALL
+            .into_iter()
+            .find(|l| l.name().eq_ignore_ascii_case(word))
+    }
+}
+
+/// One of a channel's staff.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Admin {
     /// `name@domain`.
     pub address: String,
-    /// Their account's identity key: what they sign as an admin with.
+    /// Their account's identity key: what they sign as staff with.
     #[serde(with = "serde_with::As::<crate::B64>")]
     pub key: Vec<u8>,
+    #[serde(default)]
+    pub level: Level,
 }
 
 /// Most admins a channel may have.
@@ -247,12 +307,40 @@ impl Roster {
         self.admins.iter().find(|a| a.key == key)
     }
 
-    /// At least one admin and not too many, each key and address once.
+    /// The level of the account at `address` here, if it is on the roster.
+    pub fn level_of(&self, address: &str) -> Option<Level> {
+        self.admins
+            .iter()
+            .find(|a| crate::same_address(&a.address, address))
+            .map(|a| a.level)
+    }
+
+    /// Whether someone at `level` may sign `next`, the roster after this
+    /// one: an owner any, an admin one that adds, takes off or changes
+    /// only moderators, and a moderator none.
+    pub fn may_become(&self, next: &Roster, level: Level) -> bool {
+        match level {
+            Level::Owner => true,
+            Level::Moderator => false,
+            Level::Admin => {
+                let changed =
+                    |a: &Admin, other: &Roster| other.admin(&a.key).is_none_or(|b| b != a);
+                self.admins
+                    .iter()
+                    .filter(|a| changed(a, next))
+                    .chain(next.admins.iter().filter(|a| changed(a, self)))
+                    .all(|a| a.level == Level::Moderator)
+            }
+        }
+    }
+
+    /// At least one owner and not too many staff, each key and address
+    /// once.
     fn well_formed(&self) -> bool {
         let mut keys = std::collections::HashSet::new();
         let mut addresses = std::collections::HashSet::new();
         self.prev.len() == 32
-            && !self.admins.is_empty()
+            && self.admins.iter().any(|a| a.level == Level::Owner)
             && self.admins.len() <= MAX_ADMINS
             && self.admins.iter().all(|a| {
                 let (name, domain) = crate::split_address(&a.address);
@@ -433,7 +521,9 @@ impl ChannelState {
                     if roster.origin != before.origin
                         || roster.index != before.index.checked_add(1)?
                         || roster.prev != hash
-                        || before.admin(&signed.by).is_none()
+                        || !before
+                            .admin(&signed.by)
+                            .is_some_and(|a| before.may_become(&roster, a.level))
                     {
                         return None;
                     }
@@ -442,7 +532,7 @@ impl ChannelState {
                     if roster.index == 0
                         || (roster.index == 1
                             && (roster.prev != first_link(&roster.origin)
-                                || roster.admin(&signed.by).is_none()))
+                                || roster.admin(&signed.by).map(|a| a.level) != Some(Level::Owner)))
                     {
                         return None;
                     }
@@ -584,11 +674,132 @@ mod tests {
         k.verifying_key().to_bytes().to_vec()
     }
 
+    /// An owner, as every admin was before levels.
     fn admin(name: &str, k: &SigningKey) -> Admin {
+        staff(name, k, Level::Owner)
+    }
+
+    fn staff(name: &str, k: &SigningKey, level: Level) -> Admin {
         Admin {
             address: format!("{name}@a.example"),
             key: public(k),
+            level,
         }
+    }
+
+    #[test]
+    fn every_level_is_listed_in_order_and_reads_back_from_its_name() {
+        let place = |l: Level| match l {
+            Level::Moderator => 0,
+            Level::Admin => 1,
+            Level::Owner => 2,
+        };
+        for l in Level::ALL {
+            assert_eq!(Level::ALL[place(l)], l);
+            assert_eq!(Level::named(&l.name().to_uppercase()), Some(l));
+            let json = serde_json::to_string(&l).unwrap();
+            assert_eq!(serde_json::from_str::<Level>(&json).unwrap(), l);
+        }
+        assert!(Level::Moderator < Level::Admin && Level::Admin < Level::Owner);
+    }
+
+    #[test]
+    fn staff_from_before_levels_are_owners() {
+        let read: Admin =
+            serde_json::from_str(r#"{"address":"kim@a.example","key":"AAAA"}"#).unwrap();
+        assert_eq!(read.level, Level::Owner);
+    }
+
+    #[test]
+    fn owners_change_anyone_admins_only_moderators_and_moderators_nobody() {
+        let (kim, bo, mo, eve) = (key(1), key(2), key(3), key(4));
+        let mut state = channel(&kim);
+        // The owner makes Bo an admin and Mo a moderator.
+        let team = vec![
+            admin("kim", &kim),
+            staff("bo", &bo, Level::Admin),
+            staff("mo", &mo, Level::Moderator),
+        ];
+        assert!(state.extend(next(&state, &kim, team.clone())));
+
+        // An admin adds a moderator, and takes one off.
+        let mut more = team.clone();
+        more.push(staff("eve", &eve, Level::Moderator));
+        assert!(state.extend(next(&state, &bo, more)));
+        assert!(state.extend(next(&state, &bo, team.clone())));
+        // But never makes an admin or an owner, raises a moderator, or
+        // takes off or lowers anyone above a moderator.
+        let mut as_admin = team.clone();
+        as_admin.push(staff("eve", &eve, Level::Admin));
+        assert!(!state.extend(next(&state, &bo, as_admin)));
+        let mut raised = team.clone();
+        raised[2].level = Level::Admin;
+        assert!(!state.extend(next(&state, &bo, raised)));
+        assert!(!state.extend(next(&state, &bo, vec![team[0].clone(), team[2].clone()])));
+        let mut lowered = team.clone();
+        lowered[0].level = Level::Admin;
+        assert!(!state.extend(next(&state, &bo, lowered)));
+
+        // A moderator signs no roster at all, not even one taking
+        // themselves off.
+        assert!(!state.extend(next(&state, &mo, team[..2].to_vec())));
+
+        // An owner takes an admin off.
+        assert!(state.extend(next(&state, &kim, vec![team[0].clone(), team[2].clone()])));
+        assert_eq!(
+            state.admins(None).unwrap().roster.level_of("MO@a.example"),
+            Some(Level::Moderator)
+        );
+    }
+
+    #[test]
+    fn a_channel_always_has_an_owner() {
+        let (kim, bo) = (key(1), key(2));
+        let mut state = channel(&kim);
+        // The last owner cannot step down to admin, or leave only an admin.
+        assert!(!state.extend(next(&state, &kim, vec![staff("kim", &kim, Level::Admin)])));
+        assert!(!state.extend(next(&state, &kim, vec![staff("bo", &bo, Level::Admin)])));
+        // With another owner first, they can.
+        assert!(state.extend(next(
+            &state,
+            &kim,
+            vec![admin("kim", &kim), admin("bo", &bo)]
+        )));
+        assert!(state.extend(next(&state, &kim, vec![admin("bo", &bo)])));
+        // A channel cannot start without its creator as owner.
+        let first = NextRoster::first("r").roster(vec![staff("kim", &kim, Level::Admin)]);
+        assert!(ChannelState::start("r", sign_roster(&kim, &first)).is_none());
+    }
+
+    #[test]
+    fn rules_are_signed_by_an_admin_or_owner_and_ban_nobody_above_them() {
+        let (kim, bo, mo) = (key(1), key(2), key(3));
+        let mut state = channel(&kim);
+        let team = vec![
+            admin("kim", &kim),
+            staff("bo", &bo, Level::Admin),
+            staff("mo", &mo, Level::Moderator),
+        ];
+        assert!(state.extend(next(&state, &kim, team)));
+        let rules = |banned: &[&str]| Policy {
+            room: "r".into(),
+            version: 1,
+            roster: 2,
+            banned: banned.iter().map(|b| format!("{b}@a.example")).collect(),
+            ..Policy::default()
+        };
+        // An admin bans a member, or a moderator.
+        state.policy = Some(sign_rules(&bo, &rules(&["eve", "mo"])));
+        assert!(state.rules_for("r", None).is_some());
+        // Not an owner.
+        state.policy = Some(sign_rules(&bo, &rules(&["kim"])));
+        assert_eq!(state.rules_for("r", None), None);
+        // A moderator signs no rules.
+        state.policy = Some(sign_rules(&mo, &rules(&[])));
+        assert_eq!(state.rules_for("r", None), None);
+        // An owner may ban an admin.
+        state.policy = Some(sign_rules(&kim, &rules(&["bo"])));
+        assert!(state.rules_for("r", None).is_some());
     }
 
     fn sign_roster(k: &SigningKey, roster: &Roster) -> SignedRoster {

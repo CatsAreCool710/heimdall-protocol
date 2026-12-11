@@ -760,6 +760,7 @@ mod tests {
         let admin = |name: &str, s: &AccountSecret| Admin {
             address: format!("{name}@a.example"),
             key: s.identity_key(),
+            level: heimdall_proto::moderation::Level::Owner,
         };
         let first = NextRoster::first("r").roster(vec![admin("kim", &kim)]);
         let mut state = ChannelState::start("r", kim.sign_roster(&first)).unwrap();

@@ -230,10 +230,10 @@ pub struct ChannelInfo {
     /// not from anything the server says. Invisible members count.
     #[serde(default)]
     pub can_hear: u32,
-    /// This account is one of the channel's admins: it may kick, ban and
-    /// set the channel's rules, signing with its own identity key.
-    #[serde(default)]
-    pub admin: bool,
+    /// This account's place on the channel's staff, if it has one: what it
+    /// may do there, signing with its own identity key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<moderation::Level>,
     /// Invite-only: its members invite others; it is not in the directory.
     #[serde(default)]
     pub private: bool,
@@ -939,6 +939,21 @@ pub enum ClientMessage {
         #[serde(default)]
         about: String,
     },
+    /// Tell the server's moderators about someone. `about` is their full
+    /// address; `room` the conversation it happened in, if any; `reason`
+    /// what the reporter says (at most [`MAX_REPORT_TEXT`] characters).
+    /// `quoted` is what was said, copied out by the reporter as plain
+    /// text, never the signed message: a report cannot prove who said
+    /// what, so it cannot be used against someone outside the server.
+    /// Answered with `Reported`.
+    Report {
+        about: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        room: Option<String>,
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quoted: Option<String>,
+    },
     /// Talk to Echo.
     EchoStart,
     /// Stop talking to Echo; the playback follows.
@@ -965,15 +980,14 @@ pub enum ServerMessage {
         address: String,
         domain: String,
         server: String,
-        /// The account is one of the server's admins: it manages accounts
-        /// and moderates.
-        #[serde(default)]
-        admin: bool,
-        /// The account owns the server: an admin who may also restart it,
-        /// set its longest turn and sign-up mode, and choose its admins
-        /// ([`AdminRequest::owner_only`]).
-        #[serde(default)]
-        owner: bool,
+        /// The account's place on the server's staff, if it has one
+        /// ([`AdminRequest::needs`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<ServerRole>,
+        /// Public channels the server's owners have everyone join. A
+        /// device joins each it was never offered before, once.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        auto_join: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device_token: Option<String>,
         /// The server's VAPID public key (base64url), when push is on.
@@ -1113,12 +1127,18 @@ pub enum ServerMessage {
     },
     /// The planned restart was called off.
     RestartCancelled,
-    /// This connection's server admin or owner rights changed while it
-    /// was logged in. Offer administration, or stop.
+    /// This account's place on the server's staff changed while it was
+    /// logged in. Offer what it may do now, or stop.
     AdminChanged {
-        admin: bool,
-        #[serde(default)]
-        owner: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<ServerRole>,
+    },
+    /// Answer to `Report`: the moderators have it.
+    Reported,
+    /// For server staff: the server's channels, answer to
+    /// [`AdminRequest::Channels`].
+    ServerChannels {
+        channels: Vec<ServerChannel>,
     },
     /// A message from the server's admins to every user. Not end-to-end
     /// encrypted: the server is its sender. Sent live, and at login for
@@ -1155,8 +1175,9 @@ pub enum ServerMessage {
     Error {
         message: String,
     },
-    /// For admins: the server's sign-up setting, waiting sign-ups, and
-    /// accounts. Holds nothing about anyone's channels, contacts or talk.
+    /// For server staff: what their role lets them see. Accounts, sign-ups
+    /// and bot requests for admins and owners; reports for every role.
+    /// Holds nothing anyone said, beyond what a reporter copied out.
     AdminState {
         pending: Vec<PendingSignup>,
         accounts: Vec<AccountInfo>,
@@ -1165,6 +1186,12 @@ pub enum ServerMessage {
         bots: Vec<PendingBot>,
         /// What the owners set from the apps.
         settings: ServerSettings,
+        /// Reports waiting for a moderator, oldest first.
+        #[serde(default)]
+        reports: Vec<Report>,
+        /// Public channel names nobody may make.
+        #[serde(default)]
+        blocked_names: Vec<String>,
     },
     /// Answer to `SignupFinish`: the account `address` is made, and waits
     /// for an admin to approve it. The connection closes after this.
@@ -1402,6 +1429,19 @@ impl std::fmt::Debug for ClientMessage {
                 .debug_struct("SetProfile")
                 .field("data", &data.len())
                 .finish(),
+            // What was reported stays out of logs: only its size.
+            ClientMessage::Report {
+                about,
+                room,
+                reason,
+                quoted,
+            } => f
+                .debug_struct("Report")
+                .field("about", about)
+                .field("room", room)
+                .field("reason", &reason.len())
+                .field("quoted", &quoted.as_ref().map(String::len))
+                .finish(),
             ClientMessage::BotRequest { bot, about } => f
                 .debug_struct("BotRequest")
                 .field("bot", bot)
@@ -1424,8 +1464,8 @@ impl std::fmt::Debug for ServerMessage {
                 address,
                 domain,
                 server,
-                admin,
-                owner,
+                role,
+                auto_join,
                 device_token,
                 push_key,
                 identity,
@@ -1442,8 +1482,8 @@ impl std::fmt::Debug for ServerMessage {
                 .field("address", address)
                 .field("domain", domain)
                 .field("server", server)
-                .field("admin", admin)
-                .field("owner", owner)
+                .field("role", role)
+                .field("auto_join", auto_join)
                 .field("device_token", &redacted(device_token))
                 .field("push_key", push_key)
                 .field("identity", identity)
@@ -1528,10 +1568,13 @@ impl std::fmt::Debug for ServerMessage {
                 .field("reason", reason)
                 .finish(),
             ServerMessage::RestartCancelled => f.write_str("RestartCancelled"),
-            ServerMessage::AdminChanged { admin, owner } => f
-                .debug_struct("AdminChanged")
-                .field("admin", admin)
-                .field("owner", owner)
+            ServerMessage::AdminChanged { role } => {
+                f.debug_struct("AdminChanged").field("role", role).finish()
+            }
+            ServerMessage::Reported => f.write_str("Reported"),
+            ServerMessage::ServerChannels { channels } => f
+                .debug_struct("ServerChannels")
+                .field("channels", channels)
                 .finish(),
             ServerMessage::Announcement { id, at, text } => f
                 .debug_struct("Announcement")
@@ -1558,12 +1601,16 @@ impl std::fmt::Debug for ServerMessage {
                 accounts,
                 bots,
                 settings,
+                reports,
+                blocked_names,
             } => f
                 .debug_struct("AdminState")
                 .field("pending", pending)
                 .field("accounts", accounts)
                 .field("bots", bots)
                 .field("settings", settings)
+                .field("reports", reports)
+                .field("blocked_names", blocked_names)
                 .finish(),
             ServerMessage::SignupPending { address } => f
                 .debug_struct("SignupPending")
@@ -1817,8 +1864,16 @@ pub enum RoomRequest {
         roster: moderation::SignedRoster,
         policy: moderation::SignedPolicy,
     },
-    /// A channel admin puts connection `sub` out of the room (action
-    /// `kick <sub>`).
+    /// One of the channel's owners closes it for everyone (action
+    /// `close`, [`keys::channel_admin_message`]): its room, history and
+    /// rules are deleted, and those in it told ([`RoomEvent::Closed`]).
+    CloseChannel {
+        room: String,
+        #[serde(with = "serde_with::As::<crate::B64>")]
+        signature: Vec<u8>,
+    },
+    /// One of the channel's staff puts connection `sub` out of the room
+    /// (action `kick <sub>`), unless it is someone above them.
     Kick {
         room: String,
         sub: u32,
@@ -2242,9 +2297,12 @@ impl SignupMode {
     }
 }
 
-/// Server administration requests. Each is answered with `AdminState` or
-/// an `Error`. Admins manage accounts and moderate; some requests are the
-/// server's owners' alone ([`AdminRequest::owner_only`]).
+/// Server administration requests. Each is answered with `AdminState`
+/// (`Channels` with `ServerChannels`) or an `Error`. Each role may ask what
+/// it and the roles below it may ([`AdminRequest::needs`]): moderators
+/// handle reports and channels, admins accounts and announcements, owners
+/// the server itself and its staff. Server staff never act as a channel's
+/// staff: what a channel says, and its rules, stay its own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum AdminRequest {
@@ -2255,11 +2313,13 @@ pub enum AdminRequest {
     SetSettings {
         change: SettingsChange,
     },
-    /// Make an account one of the server's admins, or take its admin
-    /// rights. Owners only, and never an owner's own.
-    SetAdmin {
+    /// Make an account a moderator or an admin of the server, or take its
+    /// role (`None`). Owners only; owners themselves are made on the
+    /// server, never from the apps, and no owner's role is changed here.
+    SetRole {
         name: String,
-        admin: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<ServerRole>,
     },
     /// Let a waiting sign-up in.
     Approve {
@@ -2304,20 +2364,218 @@ pub enum AdminRequest {
     },
     /// Call off the planned restart. Owners only.
     CancelRestart,
+    /// List the server's channels.
+    Channels,
+    /// Close a channel for everyone: its room, history and rules are
+    /// deleted, and those in it told ([`RoomEvent::Closed`]). A public
+    /// channel's name may be made again unless it is blocked.
+    CloseChannel {
+        room: String,
+    },
+    /// Keep an account out of a channel: its connections are put out of
+    /// the room, and it cannot open it again until `AllowInChannel`. The
+    /// channel's own members still hold it in their encrypted group until
+    /// one of the channel's staff bans it.
+    RemoveFromChannel {
+        room: String,
+        name: String,
+    },
+    AllowInChannel {
+        room: String,
+        name: String,
+    },
+    /// Stop anyone making a public channel with this name. A channel that
+    /// has it already stays until it is closed.
+    BlockName {
+        name: String,
+    },
+    UnblockName {
+        name: String,
+    },
+    /// A report was dealt with: it is deleted.
+    DismissReport {
+        id: i64,
+    },
 }
 
+/// A place on the server's staff, from least to most. Each role may do
+/// what the roles below it may.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerRole {
+    /// Reports, closing channels, and keeping someone out of one.
+    Moderator,
+    /// That, and accounts (sign-ups, bots, disabling), blocking channel
+    /// names, announcements and the message of the day.
+    Admin,
+    /// Everything: the server's settings, its staff, and restarts.
+    Owner,
+}
+
+impl ServerRole {
+    pub const ALL: [ServerRole; 3] = [ServerRole::Moderator, ServerRole::Admin, ServerRole::Owner];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ServerRole::Moderator => "moderator",
+            ServerRole::Admin => "admin",
+            ServerRole::Owner => "owner",
+        }
+    }
+
+    pub fn named(word: &str) -> Option<ServerRole> {
+        let word = word.trim();
+        Self::ALL
+            .into_iter()
+            .find(|r| r.name().eq_ignore_ascii_case(word))
+    }
+}
+
+/// A channel as server staff see it: never what is said in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerChannel {
+    pub room: String,
+    /// A public channel's name; invite-only ones have none the server
+    /// knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Unix time it was made.
+    pub created_at: i64,
+    /// Its owners, from its newest roster.
+    #[serde(default)]
+    pub owners: Vec<String>,
+    /// Accounts that opened it in the last [`ACTIVE_MEMBER_DAYS`] days.
+    pub members: u32,
+    /// Connections in it now, not counting anyone invisible.
+    pub online: u32,
+    /// Accounts the server keeps out of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed: Vec<String>,
+}
+
+/// Days an account that opened a channel counts as one of its members,
+/// for [`ChannelRules::members`].
+pub const ACTIVE_MEMBER_DAYS: u32 = 30;
+
+/// Most characters in a report's reason, and in what it quotes.
+pub const MAX_REPORT_TEXT: usize = 2000;
+
+/// What someone told the server's moderators.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Report {
+    pub id: i64,
+    /// The reporter's full address.
+    pub from: String,
+    /// Whom it is about.
+    pub about: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<String>,
+    /// The channel's name, if it is a public one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    pub reason: String,
+    /// What was said, as the reporter copied it: not proof of anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quoted: Option<String>,
+    /// Unix time.
+    pub at: i64,
+}
+
+/// Who may make a kind of channel.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelMakers {
+    #[default]
+    Everyone,
+    /// The server's moderators, admins and owners.
+    Staff,
+    Nobody,
+}
+
+impl ChannelMakers {
+    pub const ALL: [ChannelMakers; 3] = [
+        ChannelMakers::Everyone,
+        ChannelMakers::Staff,
+        ChannelMakers::Nobody,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            ChannelMakers::Everyone => "everyone",
+            ChannelMakers::Staff => "staff",
+            ChannelMakers::Nobody => "nobody",
+        }
+    }
+
+    pub fn named(word: &str) -> Option<ChannelMakers> {
+        let word = word.trim();
+        Self::ALL
+            .into_iter()
+            .find(|m| m.name().eq_ignore_ascii_case(word))
+    }
+
+    /// Whether an account with `role` may.
+    pub fn allow(self, role: Option<ServerRole>) -> bool {
+        match self {
+            ChannelMakers::Everyone => true,
+            ChannelMakers::Staff => role.is_some(),
+            ChannelMakers::Nobody => false,
+        }
+    }
+}
+
+/// The server's rules for channels, set by its owners.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelRules {
+    #[serde(default)]
+    pub public: ChannelMakers,
+    #[serde(default)]
+    pub private: ChannelMakers,
+    /// Most channels one account may have made and still have; 0 for no
+    /// limit. Server staff are not limited.
+    #[serde(default)]
+    pub per_account: u32,
+    /// Most members of one channel ([`ServerChannel::members`]); 0 for no
+    /// limit.
+    #[serde(default)]
+    pub members: u32,
+    /// Public channels everyone joins once ([`ServerMessage::Welcome`]).
+    /// None unless the owners name some.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auto_join: Vec<String>,
+}
+
+/// Most channels a server may have everyone join.
+pub const MAX_AUTO_JOIN: usize = 20;
+
+/// Most channels per account or members per channel a server may set.
+pub const MOST_CHANNEL_LIMIT: u32 = 100_000;
+
 impl AdminRequest {
-    /// Only the server's owners may ask this: it changes the server
-    /// itself, or who its admins are. The rest, accounts and moderation,
-    /// any admin may.
-    pub fn owner_only(&self) -> bool {
-        matches!(
-            self,
+    /// The least role that may ask this.
+    pub fn needs(&self) -> ServerRole {
+        match self {
             AdminRequest::SetSettings { .. }
-                | AdminRequest::SetAdmin { .. }
-                | AdminRequest::PlanRestart { .. }
-                | AdminRequest::CancelRestart
-        )
+            | AdminRequest::SetRole { .. }
+            | AdminRequest::PlanRestart { .. }
+            | AdminRequest::CancelRestart => ServerRole::Owner,
+            AdminRequest::Approve { .. }
+            | AdminRequest::Reject { .. }
+            | AdminRequest::ApproveBot { .. }
+            | AdminRequest::RejectBot { .. }
+            | AdminRequest::Disable { .. }
+            | AdminRequest::Enable { .. }
+            | AdminRequest::Announce { .. }
+            | AdminRequest::SetMotd { .. }
+            | AdminRequest::BlockName { .. }
+            | AdminRequest::UnblockName { .. } => ServerRole::Admin,
+            AdminRequest::State
+            | AdminRequest::Channels
+            | AdminRequest::CloseChannel { .. }
+            | AdminRequest::RemoveFromChannel { .. }
+            | AdminRequest::AllowInChannel { .. }
+            | AdminRequest::DismissReport { .. } => ServerRole::Moderator,
+        }
     }
 }
 
@@ -2342,6 +2600,9 @@ pub struct ServerSettings {
     pub invites: InviteRules,
     /// Days an announcement waits for those not logged in, 1 to 365.
     pub announcement_days: u32,
+    /// Who makes channels, how many, how big, and which everyone joins.
+    #[serde(default)]
+    pub channels: ChannelRules,
 }
 
 /// Server invitations: codes that let someone sign up from the apps even
@@ -2401,6 +2662,20 @@ impl ServerSettings {
         {
             return Err("a server's name is one line, trimmed".into());
         }
+        let c = &self.channels;
+        if c.per_account > MOST_CHANNEL_LIMIT || c.members > MOST_CHANNEL_LIMIT {
+            return Err(format!(
+                "channel limits can be at most {MOST_CHANNEL_LIMIT}, or 0 for none"
+            ));
+        }
+        if c.auto_join.len() > MAX_AUTO_JOIN {
+            return Err(format!(
+                "at most {MAX_AUTO_JOIN} channels can be joined by everyone"
+            ));
+        }
+        for name in &c.auto_join {
+            validate_channel_name(name).map_err(|e| format!("{name}: {e}"))?;
+        }
         Ok(())
     }
 
@@ -2439,6 +2714,22 @@ impl ServerSettings {
         if let Some(v) = change.announcement_days {
             next.announcement_days = v;
         }
+        let c = &mut next.channels;
+        if let Some(v) = change.public_channels {
+            c.public = v;
+        }
+        if let Some(v) = change.private_channels {
+            c.private = v;
+        }
+        if let Some(v) = change.channels_per_account {
+            c.per_account = v;
+        }
+        if let Some(v) = change.members_per_channel {
+            c.members = v;
+        }
+        if let Some(v) = &change.auto_join {
+            c.auto_join = v.clone();
+        }
         next.check()?;
         Ok(next)
     }
@@ -2470,6 +2761,17 @@ pub struct SettingsChange {
     pub invites_per_member: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announcement_days: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_channels: Option<ChannelMakers>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_channels: Option<ChannelMakers>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels_per_account: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members_per_channel: Option<u32>,
+    /// The whole list, replacing the one before; empty for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_join: Option<Vec<String>>,
 }
 
 impl SettingsChange {
@@ -2479,6 +2781,15 @@ impl SettingsChange {
             || self.text_count.is_some()
             || self.voice_hours.is_some()
             || self.voice_count.is_some()
+    }
+
+    /// Whether it changes any of the channel rules.
+    pub fn channels(&self) -> bool {
+        self.public_channels.is_some()
+            || self.private_channels.is_some()
+            || self.channels_per_account.is_some()
+            || self.members_per_channel.is_some()
+            || self.auto_join.is_some()
     }
 
     /// Whether it changes any of the invitation rules.
@@ -2504,10 +2815,9 @@ pub struct PendingSignup {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountInfo {
     pub name: String,
-    pub admin: bool,
-    /// Owns the server; always an admin too.
-    #[serde(default)]
-    pub owner: bool,
+    /// Its place on the server's staff, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<ServerRole>,
     pub disabled: bool,
     /// Marked as a bot.
     #[serde(default)]
@@ -2847,6 +3157,39 @@ pub fn is_echo(name: &str) -> bool {
 mod settings_tests {
     use super::*;
 
+    #[test]
+    fn channel_rules_change_within_bounds() {
+        let next = settings()
+            .changed(&SettingsChange {
+                private_channels: Some(ChannelMakers::Staff),
+                channels_per_account: Some(5),
+                auto_join: Some(vec!["Lobby".into()]),
+                ..SettingsChange::default()
+            })
+            .unwrap();
+        assert_eq!(next.channels.private, ChannelMakers::Staff);
+        assert_eq!(next.channels.public, ChannelMakers::Everyone);
+        assert_eq!(next.channels.per_account, 5);
+        assert_eq!(next.channels.auto_join, ["Lobby"]);
+        // None to join by default.
+        assert!(settings().channels.auto_join.is_empty());
+        let too_many = SettingsChange {
+            auto_join: Some((0..=MAX_AUTO_JOIN).map(|i| format!("c{i}")).collect()),
+            ..SettingsChange::default()
+        };
+        assert!(settings().changed(&too_many).is_err());
+        let too_big = SettingsChange {
+            members_per_channel: Some(MOST_CHANNEL_LIMIT + 1),
+            ..SettingsChange::default()
+        };
+        assert!(settings().changed(&too_big).is_err());
+        let bad_name = SettingsChange {
+            auto_join: Some(vec!["".into()]),
+            ..SettingsChange::default()
+        };
+        assert!(settings().changed(&bad_name).is_err());
+    }
+
     fn settings() -> ServerSettings {
         ServerSettings {
             name: None,
@@ -2859,6 +3202,7 @@ mod settings_tests {
                 per_member: 5,
             },
             announcement_days: 7,
+            channels: ChannelRules::default(),
         }
     }
 
@@ -2915,6 +3259,29 @@ mod settings_tests {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn every_server_role_and_channel_maker_reads_back_from_its_word() {
+        for role in ServerRole::ALL {
+            match role {
+                ServerRole::Moderator | ServerRole::Admin | ServerRole::Owner => {}
+            }
+            assert_eq!(ServerRole::named(&role.name().to_uppercase()), Some(role));
+            let json = serde_json::to_string(&role).unwrap();
+            assert_eq!(json, format!("\"{}\"", role.name()));
+        }
+        for makers in ChannelMakers::ALL {
+            match makers {
+                ChannelMakers::Everyone | ChannelMakers::Staff | ChannelMakers::Nobody => {}
+            }
+            assert_eq!(ChannelMakers::named(makers.name()), Some(makers));
+            let json = serde_json::to_string(&makers).unwrap();
+            assert_eq!(json, format!("\"{}\"", makers.name()));
+        }
+        assert!(ChannelMakers::Staff.allow(Some(ServerRole::Moderator)));
+        assert!(!ChannelMakers::Staff.allow(None));
+        assert!(!ChannelMakers::Nobody.allow(Some(ServerRole::Owner)));
+    }
 
     #[test]
     fn every_sort_order_is_listed_and_reads_back_from_its_word() {
@@ -3320,8 +3687,8 @@ mod tests {
             address: "kim@a.example".into(),
             domain: "a.example".into(),
             server: "x".into(),
-            admin: false,
-            owner: false,
+            role: None,
+            auto_join: Vec::new(),
             device_token: Some(secret.into()),
             push_key: None,
             identity: None,
@@ -3344,36 +3711,49 @@ mod tests {
         assert!(matches!(
             welcome,
             ServerMessage::Welcome {
-                admin: false,
+                role: None,
                 device_token: None,
                 identity: None,
                 ..
             }
         ));
         assert_eq!(SignupMode::parse("open"), Some(SignupMode::Open));
-        // Owners: the server itself and who its admins are.
-        assert!(
+        // Owners: the server itself and who its staff are.
+        assert_eq!(
             AdminRequest::SetSettings {
                 change: SettingsChange::default()
             }
-            .owner_only()
+            .needs(),
+            ServerRole::Owner
         );
-        assert!(AdminRequest::CancelRestart.owner_only());
+        assert_eq!(AdminRequest::CancelRestart.needs(), ServerRole::Owner);
         assert_eq!(
             server_name("  The   Hilltop \n"),
             Ok(Some("The Hilltop".into()))
         );
         assert_eq!(server_name("   "), Ok(None));
         assert!(server_name(&"x".repeat(MAX_SERVER_NAME + 1)).is_err());
-        assert!(
-            AdminRequest::SetAdmin {
+        assert_eq!(
+            AdminRequest::SetRole {
                 name: "Sam".into(),
-                admin: true
+                role: Some(ServerRole::Admin)
             }
-            .owner_only()
+            .needs(),
+            ServerRole::Owner
         );
-        assert!(!AdminRequest::Disable { name: "Sam".into() }.owner_only());
-        assert!(!AdminRequest::Announce { text: "hi".into() }.owner_only());
+        assert_eq!(
+            AdminRequest::Disable { name: "Sam".into() }.needs(),
+            ServerRole::Admin
+        );
+        assert_eq!(
+            AdminRequest::Announce { text: "hi".into() }.needs(),
+            ServerRole::Admin
+        );
+        assert_eq!(
+            AdminRequest::CloseChannel { room: "r".into() }.needs(),
+            ServerRole::Moderator
+        );
+        assert!(ServerRole::Moderator < ServerRole::Admin && ServerRole::Admin < ServerRole::Owner);
         let request: AdminRequest =
             serde_json::from_str(r#"{"action":"set_settings","change":{"talk_seconds":600}}"#)
                 .unwrap();
