@@ -65,6 +65,11 @@ inherits; release tags are `vX.Y.Z`. Before 1.0, a breaking change or a new
 feature raises the minor version and a fix the patch version.
 `rust-version` there is the oldest Rust it builds with; CI checks it.
 
+`crates/heimdall-build` names the builds of the server and the apps (their
+build scripts call it): `X.Y.Z-dev.N` for a dev build, where N counts the
+commits, or `X.Y.Z` with `HEIMDALL_RELEASE=1`, with the commit and the
+protocol commit.
+
 The wire protocol has its own number, `PROTOCOL_VERSION` in
 `crates/heimdall-proto`. Raise it for any change an older server or client
 would misread, and say so with a `!` in the commit.
