@@ -18,8 +18,35 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Which kind of files the push or pull request changes: one that
+  # changes only documentation builds and tests nothing (the secrets and
+  # workflow checks still run).
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          # A file counts as code unless every pattern below leaves it out.
+          predicate-quantifier: every
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
+              - '!docs/**'
+              - '!LICENSE*'
+
   check:
     name: Format, lint and test (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +60,8 @@ jobs:
 
   source:
     name: Source release
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,6 +80,8 @@ jobs:
 
   msrv:
     name: Oldest supported Rust (1.91)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -70,6 +101,8 @@ jobs:
 
   deny:
     name: Dependencies (advisories, licenses, sources)
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
