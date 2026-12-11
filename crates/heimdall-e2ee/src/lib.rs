@@ -1388,7 +1388,11 @@ async fn applied_store_migrations(conn: &mut SqliteConnection) -> anyhow::Result
 /// Copies a key store whose layout is about to change, so that a failed
 /// update loses no keys: with `VACUUM INTO`, which seals the copy with the
 /// store's own key under SQLCipher, to `keys.db.before-NUMBER` beside it.
-/// Only the newest copy is kept. A new store has nothing to copy.
+/// The copy holds secrets the store has since deleted, so it is deleted
+/// as soon as the store has opened after the update
+/// ([`Device::open_with_key`]); one that is still there is from an update
+/// that did not finish, and is kept as it is rather than replaced by a
+/// copy of the half-updated store. A new store has nothing to copy.
 ///
 /// The layout changes when the MLS storage library has migrations the
 /// store has not run. The library does not list them, so they are learned
@@ -1407,14 +1411,11 @@ async fn copy_before_migrating(conn: &mut SqliteConnection, path: &Path) -> anyh
     let Some(first) = known.into_iter().filter(|v| !applied.contains(v)).min() else {
         return Ok(());
     };
-    let copy = store_copy_path(path, first);
-    // One left by an update that did not finish is replaced.
-    match std::fs::remove_file(&copy) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(e).with_context(|| format!("replacing {}", copy.display()));
-        }
-        _ => {}
+    if !store_copies(path).is_empty() {
+        tracing::warn!("keeping the key store's copy from an update that did not finish");
+        return Ok(());
     }
+    let copy = store_copy_path(path, first);
     sqlx::query("VACUUM INTO ?")
         .bind(copy.to_string_lossy().into_owned())
         .execute(&mut *conn)
@@ -1426,8 +1427,14 @@ async fn copy_before_migrating(conn: &mut SqliteConnection, path: &Path) -> anyh
             )
         })?;
     tracing::info!("copied the key store before updating its layout");
-    for old in store_copies(path).into_iter().filter(|old| *old != copy) {
-        let _ = std::fs::remove_file(old);
+    Ok(())
+}
+
+/// Deletes the copies made before an update, which hold secrets deleted
+/// from the store since.
+fn delete_store_copies(path: &Path) -> anyhow::Result<()> {
+    for copy in store_copies(path) {
+        std::fs::remove_file(&copy).with_context(|| format!("deleting {}", copy.display()))?;
     }
     Ok(())
 }
@@ -1597,6 +1604,11 @@ impl Device {
             .unwrap_or((Duration::ZERO, Duration::ZERO));
         prune_archive(&mut conn, windows);
         scrub(&mut conn);
+        // The store opened after any update: a copy from before it is no
+        // longer needed.
+        if let Some(path) = path {
+            delete_store_copies(path)?;
+        }
         Ok(Device {
             conn,
             path: path.map(Path::to_path_buf),
@@ -1669,10 +1681,7 @@ impl Device {
         let Device { conn, path, .. } = self;
         conn.close().await?;
         if let Some(path) = path {
-            for copy in store_copies(&path) {
-                std::fs::remove_file(&copy)
-                    .with_context(|| format!("deleting {}", copy.display()))?;
-            }
+            delete_store_copies(&path)?;
             let name = path.to_string_lossy().into_owned();
             for file in [
                 name.clone(),

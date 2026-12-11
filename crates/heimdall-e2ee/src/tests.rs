@@ -1401,14 +1401,9 @@ async fn a_key_store_is_copied_before_an_update_changes_its_layout() {
         .execute(&mut conn)
         .await
         .unwrap();
+    // The copy made before the update.
+    copy_before_migrating(&mut conn, &path).await.unwrap();
     conn.close().await.unwrap();
-    // An older copy, which the new one replaces.
-    std::fs::write(store_copy_path(&path, 1), "older").unwrap();
-
-    let device = Device::open_with_key(Some(&path), key.as_ref())
-        .await
-        .unwrap();
-    assert_eq!(device.id(), id);
     let copy = store_copy_path(&path, last);
     assert_eq!(store_copies(&path), vec![copy.clone()]);
     if key.is_some() {
@@ -1416,7 +1411,7 @@ async fn a_key_store_is_copied_before_an_update_changes_its_layout() {
         assert!(!bytes.starts_with(b"SQLite format 3"));
     }
     // The copy opens with the same key, as it was before the update.
-    let mut conn = raw(copy).await;
+    let mut conn = raw(copy.clone()).await;
     let kept: String = sqlx::query_scalar("SELECT value FROM heimdall_device WHERE key = 'id'")
         .fetch_one(&mut conn)
         .await
@@ -1429,7 +1424,24 @@ async fn a_key_store_is_copied_before_an_update_changes_its_layout() {
     assert!(!applied.contains(&last), "{applied:?}");
     conn.close().await.unwrap();
 
-    // Logging out for good deletes the copy with the store.
+    // One still there is from an update that did not finish: it is kept
+    // as it was, not replaced by a copy of the half-updated store.
+    let before = std::fs::read(&copy).unwrap();
+    let mut conn = raw(path.clone()).await;
+    copy_before_migrating(&mut conn, &path).await.unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(std::fs::read(&copy).unwrap(), before);
+
+    // Once the store has opened after the update, the copy, which holds
+    // secrets deleted since, goes.
+    let device = Device::open_with_key(Some(&path), key.as_ref())
+        .await
+        .unwrap();
+    assert_eq!(device.id(), id);
+    assert!(store_copies(&path).is_empty());
+
+    // Logging out for good deletes any copy with the store.
+    std::fs::write(store_copy_path(&path, 1), "left over").unwrap();
     device.destroy().await.unwrap();
     assert!(store_copies(&path).is_empty());
     assert!(!path.exists());
