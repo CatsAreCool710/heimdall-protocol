@@ -91,6 +91,13 @@ const SFRAME: sframe::CipherSuite = sframe::CipherSuite::AesGcm128Sha256;
 const SFRAME_KEY_LEN: usize = 16;
 const SFRAME_LABEL: &str = "SFrame 1.0 Base Key";
 
+/// What sealing adds to an audio frame, in bytes: the epoch byte, the
+/// wrap's SIV tag, SFrame's header and its GCM tag. 41 at first; SFrame's
+/// counter takes a byte more past 256 frames and past 65,536, and only
+/// passes 16 million after some 90 hours of talk. For working out what
+/// each quality costs on the wire.
+pub const AUDIO_SEAL_BYTES: usize = 44;
+
 /// How long a turn's id is, in bytes.
 pub const TURN_LEN: usize = 16;
 

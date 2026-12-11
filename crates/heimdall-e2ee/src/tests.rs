@@ -1319,3 +1319,26 @@ async fn a_key_store_is_copied_before_an_update_changes_its_layout() {
     assert!(store_copies(&path).is_empty());
     assert!(!path.exists());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sealing_adds_at_most_audio_seal_bytes() {
+    let (mut accounts, mut server) = (Accounts::default(), Server::default());
+    let mut kim = started(&mut accounts, &mut server, "kim@example.org").await;
+    let mut bo = accounts.device("bo@example.org").await;
+    join(&mut server, &mut bo);
+    server.catch_up(&mut kim);
+    let turn = new_turn();
+    let added: Vec<usize> = (0..70_000u32)
+        .map(|_| kim.encrypt_audio(&room(), &turn, &[0u8; 24]).unwrap().len() - 24)
+        .collect();
+    assert!(
+        added.iter().all(|&n| n <= crate::AUDIO_SEAL_BYTES),
+        "{:?}",
+        added.iter().max()
+    );
+    assert_eq!(
+        added.last(),
+        Some(&crate::AUDIO_SEAL_BYTES),
+        "long turns reach it"
+    );
+}

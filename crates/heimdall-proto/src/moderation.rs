@@ -81,10 +81,14 @@ pub struct Policy {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum VoiceQuality {
-    /// Codec2 at 3,200 bit/s.
+    /// Codec2 at 1,600 bit/s, in 120 ms packets.
+    UltraLow,
+    /// Opus at 8 kbit/s, narrow band, in 60 ms packets.
     VeryLow,
     /// Opus at 12 kbit/s, in 60 ms packets.
     Low,
+    /// Opus at 16 kbit/s, wide band, in 40 ms packets.
+    Medium,
     /// Opus at 24 kbit/s, in 20 ms packets.
     #[default]
     Standard,
@@ -93,18 +97,23 @@ pub enum VoiceQuality {
 }
 
 impl VoiceQuality {
-    pub const ALL: [VoiceQuality; 4] = [
+    pub const ALL: [VoiceQuality; 6] = [
+        VoiceQuality::UltraLow,
         VoiceQuality::VeryLow,
         VoiceQuality::Low,
+        VoiceQuality::Medium,
         VoiceQuality::Standard,
         VoiceQuality::High,
     ];
 
-    /// Its name, as written: `very-low`, `low`, `standard` or `high`.
+    /// Its name, as written: `ultra-low`, `very-low`, `low`, `medium`,
+    /// `standard` or `high`.
     pub fn name(self) -> &'static str {
         match self {
+            VoiceQuality::UltraLow => "ultra-low",
             VoiceQuality::VeryLow => "very-low",
             VoiceQuality::Low => "low",
+            VoiceQuality::Medium => "medium",
             VoiceQuality::Standard => "standard",
             VoiceQuality::High => "high",
         }
@@ -538,6 +547,12 @@ mod tests {
         assert_eq!(VoiceQuality::named("Very low"), Some(VoiceQuality::VeryLow));
         assert_eq!(VoiceQuality::High.higher(), None);
         assert_eq!(VoiceQuality::Low.lower(), Some(VoiceQuality::VeryLow));
+        assert_eq!(VoiceQuality::UltraLow.lower(), None);
+        assert_eq!(VoiceQuality::Medium.higher(), Some(VoiceQuality::Standard));
+        assert_eq!(
+            VoiceQuality::named("ultra low"),
+            Some(VoiceQuality::UltraLow)
+        );
     }
     use super::*;
     use ed25519_dalek::{Signer, SigningKey};
