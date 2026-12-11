@@ -933,8 +933,15 @@ pub enum ServerMessage {
         address: String,
         domain: String,
         server: String,
+        /// The account is one of the server's admins: it manages accounts
+        /// and moderates.
         #[serde(default)]
         admin: bool,
+        /// The account owns the server: an admin who may also restart it,
+        /// set its longest turn and sign-up mode, and choose its admins
+        /// ([`AdminRequest::owner_only`]).
+        #[serde(default)]
+        owner: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         device_token: Option<String>,
         /// The server's VAPID public key (base64url), when push is on.
@@ -1063,10 +1070,12 @@ pub enum ServerMessage {
     },
     /// The planned restart was called off.
     RestartCancelled,
-    /// This connection's server admin rights changed while it was logged
-    /// in (an admin gave or took them). Offer administration, or stop.
+    /// This connection's server admin or owner rights changed while it
+    /// was logged in. Offer administration, or stop.
     AdminChanged {
         admin: bool,
+        #[serde(default)]
+        owner: bool,
     },
     /// A message from the server's admins to every user. Not end-to-end
     /// encrypted: the server is its sender. Sent live, and at login for
@@ -1106,6 +1115,10 @@ pub enum ServerMessage {
         /// Requests to be marked as a bot, waiting.
         #[serde(default)]
         bots: Vec<PendingBot>,
+        /// The longest turn anywhere on the server, in seconds, as its
+        /// owners set it ([`AdminRequest::SetTalkLimit`]).
+        #[serde(default)]
+        talk_seconds: u32,
     },
     /// Answer to `SignupFinish`: the account `address` is made, and waits
     /// for an admin to approve it. The connection closes after this.
@@ -1357,6 +1370,7 @@ impl std::fmt::Debug for ServerMessage {
                 domain,
                 server,
                 admin,
+                owner,
                 device_token,
                 push_key,
                 identity,
@@ -1372,6 +1386,7 @@ impl std::fmt::Debug for ServerMessage {
                 .field("domain", domain)
                 .field("server", server)
                 .field("admin", admin)
+                .field("owner", owner)
                 .field("device_token", &redacted(device_token))
                 .field("push_key", push_key)
                 .field("identity", identity)
@@ -1454,9 +1469,10 @@ impl std::fmt::Debug for ServerMessage {
                 .field("reason", reason)
                 .finish(),
             ServerMessage::RestartCancelled => f.write_str("RestartCancelled"),
-            ServerMessage::AdminChanged { admin } => f
+            ServerMessage::AdminChanged { admin, owner } => f
                 .debug_struct("AdminChanged")
                 .field("admin", admin)
+                .field("owner", owner)
                 .finish(),
             ServerMessage::Announcement { id, at, text } => f
                 .debug_struct("Announcement")
@@ -1480,12 +1496,14 @@ impl std::fmt::Debug for ServerMessage {
                 pending,
                 accounts,
                 bots,
+                talk_seconds,
             } => f
                 .debug_struct("AdminState")
                 .field("signups", signups)
                 .field("pending", pending)
                 .field("accounts", accounts)
                 .field("bots", bots)
+                .field("talk_seconds", talk_seconds)
                 .finish(),
             ServerMessage::SignupPending { address } => f
                 .debug_struct("SignupPending")
@@ -1556,6 +1574,10 @@ pub enum RoomRequest {
         name: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         roster: Option<moderation::SignedRoster>,
+        /// Its first rules, signed by the creator under that roster, so
+        /// it starts with them: its longest turn, history and welcome.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rules: Option<moderation::SignedPolicy>,
     },
     /// Make `room` an invite-only channel with first roster `roster`: a
     /// room not made yet, whose key is random. The server keeps it as a
@@ -1564,6 +1586,9 @@ pub enum RoomRequest {
     PrivateChannelCreate {
         room: String,
         roster: moderation::SignedRoster,
+        /// Its first rules, as for [`RoomRequest::ChannelCreate`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rules: Option<moderation::SignedPolicy>,
     },
     /// Keep a channel's welcome message, sealed with the room's keys of
     /// `epoch`, the room's current one. Members seal it again as the group
@@ -2147,14 +2172,27 @@ impl SignupMode {
 }
 
 /// Server administration requests. Each is answered with `AdminState` or
-/// an `Error`.
+/// an `Error`. Admins manage accounts and moderate; some requests are the
+/// server's owners' alone ([`AdminRequest::owner_only`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum AdminRequest {
     /// Just send the current state.
     State,
+    /// Who may sign up. Owners only.
     SetSignups {
         mode: SignupMode,
+    },
+    /// The longest turn anywhere on the server, in seconds, from 1 to
+    /// [`MAX_TALK_SECONDS`]. Channels may set shorter ones. Owners only.
+    SetTalkLimit {
+        seconds: u32,
+    },
+    /// Make an account one of the server's admins, or take its admin
+    /// rights. Owners only, and never an owner's own.
+    SetAdmin {
+        name: String,
+        admin: bool,
     },
     /// Let a waiting sign-up in.
     Approve {
@@ -2191,14 +2229,30 @@ pub enum AdminRequest {
     /// Restart the server in `seconds` (at least ten, at most
     /// [`MAX_RESTART_PLAN_SECONDS`]), telling everyone now and as it comes
     /// closer ([`ServerMessage::RestartPlanned`]). Replaces a restart
-    /// already planned.
+    /// already planned. Owners only.
     PlanRestart {
         seconds: u32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
     },
-    /// Call off the planned restart.
+    /// Call off the planned restart. Owners only.
     CancelRestart,
+}
+
+impl AdminRequest {
+    /// Only the server's owners may ask this: it changes the server
+    /// itself, or who its admins are. The rest, accounts and moderation,
+    /// any admin may.
+    pub fn owner_only(&self) -> bool {
+        matches!(
+            self,
+            AdminRequest::SetSignups { .. }
+                | AdminRequest::SetTalkLimit { .. }
+                | AdminRequest::SetAdmin { .. }
+                | AdminRequest::PlanRestart { .. }
+                | AdminRequest::CancelRestart
+        )
+    }
 }
 
 /// A sign-up waiting for approval.
@@ -2217,6 +2271,9 @@ pub struct PendingSignup {
 pub struct AccountInfo {
     pub name: String,
     pub admin: bool,
+    /// Owns the server; always an admin too.
+    #[serde(default)]
+    pub owner: bool,
     pub disabled: bool,
     /// Marked as a bot.
     #[serde(default)]
@@ -2917,6 +2974,7 @@ mod tests {
             domain: "a.example".into(),
             server: "x".into(),
             admin: false,
+            owner: false,
             device_token: Some(secret.into()),
             push_key: None,
             identity: None,
@@ -2944,6 +3002,21 @@ mod tests {
             }
         ));
         assert_eq!(SignupMode::parse("open"), Some(SignupMode::Open));
+        // Owners: the server itself and who its admins are.
+        assert!(AdminRequest::SetTalkLimit { seconds: 30 }.owner_only());
+        assert!(AdminRequest::CancelRestart.owner_only());
+        assert!(
+            AdminRequest::SetAdmin {
+                name: "Sam".into(),
+                admin: true
+            }
+            .owner_only()
+        );
+        assert!(!AdminRequest::Disable { name: "Sam".into() }.owner_only());
+        assert!(!AdminRequest::Announce { text: "hi".into() }.owner_only());
+        let request: AdminRequest =
+            serde_json::from_str(r#"{"action":"set_talk_limit","seconds":45}"#).unwrap();
+        assert_eq!(request, AdminRequest::SetTalkLimit { seconds: 45 });
         assert_eq!(SignupMode::Open.as_str(), "open");
     }
 

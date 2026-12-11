@@ -120,7 +120,7 @@ gets a device token in `welcome`, to log in with next time. Passwords
 never leave the device. The steps are in [logging in](login.md).
 
 The server answers a successful login with `welcome`: the account's name
-and address, whether it is a server admin, the device token if asked for,
+and address, whether it is a server admin or owner, the device token if asked for,
 the account's published keys and devices, the message of the day, and the
 history limits. Right after, it sends the room `ready` event with the
 challenge that opens rooms.
@@ -129,7 +129,7 @@ challenge that opens rooms.
 
 ### A restart planned ahead
 
-A server's admins can plan a restart ahead (an admin request,
+A server's owners can plan a restart ahead (an owner's request,
 `plan_restart`, or the server's own command line), so people can finish
 what they are saying. Every connection is told:
 
@@ -191,7 +191,7 @@ These are the groups of messages in `ClientMessage` (client to server) and
 | Echo | The built-in test contact, `Echo`, which plays a turn back (`echo_start`, `echo_end`). |
 | Push | UnifiedPush or Web Push subscriptions for phones that are not connected (`push_subscribe`, `push_unsubscribe`). |
 | Server invitations | Codes that let someone sign up (`invite`: create, list, revoke). |
-| Administration | For server admins (`admin`): the sign-up setting and requests, disabling and enabling accounts, announcements, the message of the day, and planning or calling off a restart. |
+| Administration | For server admins (`admin`): sign-up requests, bot marks, disabling and enabling accounts, announcements and the message of the day. Owners (`owner`), who are admins too, may also set the sign-up mode and the server's longest turn (`set_talk_limit`), choose the admins (`set_admin`), and plan or call off a restart. The server refuses an owner's request from anyone else. |
 | From the server | Announcements, the message of the day, notices, errors, a planned restart, and `restarting` (below). |
 
 ### Rooms
@@ -218,7 +218,8 @@ turn.
   nudges, fetching stored history and missed voice turns, deleting stored
   items, and each conversation's history setting.
 - **Channels.** The directory of public channels, creating channels
-  (public or invite-only), signed rules and admin lists, kicks, bans,
+  (public or invite-only, with their first signed rules so they start
+  with them), signed rules and admin lists, kicks, bans,
   moving a channel to a new key, and channels' sealed welcome messages.
 - **Contacts.** Looking up an account's keys and devices, and closing a
   contact conversation.
