@@ -176,10 +176,12 @@ relay such as Tor. What is said stays end-to-end encrypted either way.
 
 - Available, away and busy go in the sealed presence notes; the server
   never sees them.
-- **Invisible** shows you as offline: your devices post no presence notes
-  and no status message, and they ask the server not to tell the others in
-  your rooms that your connection opened or left them, so the online
-  counts leave you out. Talking or writing still shows you for that
+- **Invisible** shows you as offline: your devices post no presence notes,
+  so apps show no status or status message for you, and they ask the
+  server not to tell the others in your rooms that your connection opened
+  or left them, so the online counts leave you out. Your profile is left
+  as it was, so neither the server nor anyone with your profile key sees
+  it change when you go invisible or come back. Talking or writing still shows you for that
   moment. What invisible does not hide: the server still knows you are
   connected and which rooms you have open, as for anyone, and the members
   of your conversations still see you in their groups and count you among
