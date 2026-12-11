@@ -107,7 +107,30 @@ pub const FRAME_SAMPLES: usize = (SAMPLE_RATE / 1000 * FRAME_MS) as usize;
 /// than 1275 bytes per frame; the rest is room for the SFrame header and tag.
 pub const MAX_AUDIO_PAYLOAD: usize = 1500;
 /// The server ends a talk turn after this long by default.
-pub const MAX_TALK_SECONDS: u64 = 60;
+pub const DEFAULT_TALK_SECONDS: u64 = 60;
+/// The longest turn a server's owners may allow: ten minutes.
+pub const MOST_TALK_SECONDS: u64 = 600;
+
+/// Longest name a server's owners may give it, in characters.
+pub const MAX_SERVER_NAME: usize = 64;
+
+/// A server name as owners typed it: trimmed, on one line, and short
+/// enough; `None` for none. An error says what is wrong.
+pub fn server_name(typed: &str) -> Result<Option<String>, String> {
+    let name = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() {
+        return Ok(None);
+    }
+    if name.chars().count() > MAX_SERVER_NAME {
+        return Err(format!(
+            "a server's name can be at most {MAX_SERVER_NAME} characters"
+        ));
+    }
+    if name.chars().any(char::is_control) {
+        return Err("a server's name cannot hold control characters".into());
+    }
+    Ok(Some(name))
+}
 
 /// Longest allowed user or channel name, in characters.
 pub const MAX_NAME_CHARS: usize = 32;
@@ -980,6 +1003,10 @@ pub enum ServerMessage {
         /// so a server cannot make old notes look new.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         now: Option<i64>,
+        /// What the server's owners call it, if they named it
+        /// ([`AdminRequest::SetServerName`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        server_name: Option<String>,
     },
     /// The account's keys changed: another device started over.
     IdentityChanged {
@@ -1101,6 +1128,12 @@ pub enum ServerMessage {
         at: i64,
         text: String,
     },
+    /// The server's owners renamed it while logged in, or took its name
+    /// away (`None`).
+    ServerName {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// The message of the day changed while logged in.
     Motd {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1125,16 +1158,13 @@ pub enum ServerMessage {
     /// For admins: the server's sign-up setting, waiting sign-ups, and
     /// accounts. Holds nothing about anyone's channels, contacts or talk.
     AdminState {
-        signups: SignupMode,
         pending: Vec<PendingSignup>,
         accounts: Vec<AccountInfo>,
         /// Requests to be marked as a bot, waiting.
         #[serde(default)]
         bots: Vec<PendingBot>,
-        /// The longest turn anywhere on the server, in seconds, as its
-        /// owners set it ([`AdminRequest::SetTalkLimit`]).
-        #[serde(default)]
-        talk_seconds: u32,
+        /// What the owners set from the apps.
+        settings: ServerSettings,
     },
     /// Answer to `SignupFinish`: the account `address` is made, and waits
     /// for an admin to approve it. The connection closes after this.
@@ -1405,6 +1435,7 @@ impl std::fmt::Debug for ServerMessage {
                 history,
                 keep,
                 now,
+                server_name,
             } => f
                 .debug_struct("Welcome")
                 .field("name", name)
@@ -1422,6 +1453,7 @@ impl std::fmt::Debug for ServerMessage {
                 .field("history", history)
                 .field("keep", keep)
                 .field("now", now)
+                .field("server_name", server_name)
                 .finish(),
             ServerMessage::IdentityChanged { identity } => f
                 .debug_struct("IdentityChanged")
@@ -1508,6 +1540,9 @@ impl std::fmt::Debug for ServerMessage {
                 .field("text", text)
                 .finish(),
             ServerMessage::Motd { motd } => f.debug_struct("Motd").field("motd", motd).finish(),
+            ServerMessage::ServerName { name } => {
+                f.debug_struct("ServerName").field("name", name).finish()
+            }
             ServerMessage::Keep { keep } => f.debug_struct("Keep").field("keep", keep).finish(),
             ServerMessage::ProfileSaved => f.write_str("ProfileSaved"),
             ServerMessage::BotState { bot, pending } => f
@@ -1519,18 +1554,16 @@ impl std::fmt::Debug for ServerMessage {
                 f.debug_struct("Error").field("message", message).finish()
             }
             ServerMessage::AdminState {
-                signups,
                 pending,
                 accounts,
                 bots,
-                talk_seconds,
+                settings,
             } => f
                 .debug_struct("AdminState")
-                .field("signups", signups)
                 .field("pending", pending)
                 .field("accounts", accounts)
                 .field("bots", bots)
-                .field("talk_seconds", talk_seconds)
+                .field("settings", settings)
                 .finish(),
             ServerMessage::SignupPending { address } => f
                 .debug_struct("SignupPending")
@@ -2211,14 +2244,10 @@ impl SignupMode {
 pub enum AdminRequest {
     /// Just send the current state.
     State,
-    /// Who may sign up. Owners only.
-    SetSignups {
-        mode: SignupMode,
-    },
-    /// The longest turn anywhere on the server, in seconds, from 1 to
-    /// [`MAX_TALK_SECONDS`]. Channels may set shorter ones. Owners only.
-    SetTalkLimit {
-        seconds: u32,
+    /// Change some of the server's settings ([`ServerSettings`]); what
+    /// the change leaves out stays. Owners only.
+    SetSettings {
+        change: SettingsChange,
     },
     /// Make an account one of the server's admins, or take its admin
     /// rights. Owners only, and never an owner's own.
@@ -2278,13 +2307,139 @@ impl AdminRequest {
     pub fn owner_only(&self) -> bool {
         matches!(
             self,
-            AdminRequest::SetSignups { .. }
-                | AdminRequest::SetTalkLimit { .. }
+            AdminRequest::SetSettings { .. }
                 | AdminRequest::SetAdmin { .. }
                 | AdminRequest::PlanRestart { .. }
                 | AdminRequest::CancelRestart
         )
     }
+}
+
+/// What a server's owners set from the apps, kept in its database. The
+/// config file gives the first values. What could break the server or
+/// expose it (its domain, addresses, certificates, storage, limits,
+/// logging, push) is set only in the config file, on the server itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerSettings {
+    /// What everyone sees it called, if anything ([`server_name`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Who may create an account.
+    pub signups: SignupMode,
+    /// The longest turn anywhere, in seconds, from 1 to
+    /// [`MOST_TALK_SECONDS`]. Channels may set shorter ones.
+    pub talk_seconds: u32,
+    /// The most history kept for those who were away. Lowering it
+    /// deletes what is past the new limit at the next sweep.
+    pub history: Retention,
+    /// Who may make server invitations, and for how long.
+    pub invites: InviteRules,
+    /// Days an announcement waits for those not logged in, 1 to 365.
+    pub announcement_days: u32,
+}
+
+/// Server invitations: codes that let someone sign up from the apps even
+/// when sign-ups are closed or need approval. Admins may always make them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InviteRules {
+    /// Every account may invite, one person per invitation.
+    pub members: bool,
+    /// Days an invitation lasts unless its maker says otherwise, and the
+    /// most a member's may; 1 to [`MAX_INVITE_DAYS`].
+    pub days: u32,
+    /// Invitations one member may have waiting at once, at most 1000.
+    pub per_member: u32,
+}
+
+/// Most days of text history a server may keep: ten years.
+pub const MOST_TEXT_DAYS: u32 = 3650;
+/// Most hours of voice history: a year.
+pub const MOST_VOICE_HOURS: u32 = 8760;
+/// Most text messages kept per conversation.
+pub const MOST_TEXT_COUNT: u32 = 1_000_000;
+/// Most voice turns kept per conversation.
+pub const MOST_VOICE_COUNT: u32 = 100_000;
+
+impl ServerSettings {
+    /// Whether every value is within its bounds; if not, which is not.
+    pub fn check(&self) -> Result<(), String> {
+        if !(1..=MOST_TALK_SECONDS as u32).contains(&self.talk_seconds) {
+            return Err(format!(
+                "the longest turn can be from 1 second to {}",
+                duration_words(MOST_TALK_SECONDS as u32)
+            ));
+        }
+        let h = &self.history;
+        if h.text_days > MOST_TEXT_DAYS
+            || h.voice_hours > MOST_VOICE_HOURS
+            || h.text_count > MOST_TEXT_COUNT
+            || h.voice_count > MOST_VOICE_COUNT
+        {
+            return Err(format!(
+                "history can be kept at most {MOST_TEXT_DAYS} days and {MOST_TEXT_COUNT} messages a conversation for text, {MOST_VOICE_HOURS} hours and {MOST_VOICE_COUNT} turns for voice"
+            ));
+        }
+        if !(1..=MAX_INVITE_DAYS).contains(&self.invites.days) {
+            return Err(format!(
+                "an invitation can last from 1 to {MAX_INVITE_DAYS} days"
+            ));
+        }
+        if self.invites.per_member > 1000 {
+            return Err("a member can have at most 1000 invitations waiting".into());
+        }
+        if !(1..=365).contains(&self.announcement_days) {
+            return Err("announcements can wait from 1 to 365 days".into());
+        }
+        if let Some(name) = &self.name
+            && server_name(name)? != Some(name.clone())
+        {
+            return Err("a server's name is one line, trimmed".into());
+        }
+        Ok(())
+    }
+
+    /// These settings with `change` made, if the result is within bounds.
+    pub fn changed(&self, change: &SettingsChange) -> Result<ServerSettings, String> {
+        let mut next = self.clone();
+        if let Some(name) = &change.name {
+            next.name = server_name(name)?;
+        }
+        if let Some(v) = change.signups {
+            next.signups = v;
+        }
+        if let Some(v) = change.talk_seconds {
+            next.talk_seconds = v;
+        }
+        if let Some(v) = change.history {
+            next.history = v;
+        }
+        if let Some(v) = change.invites {
+            next.invites = v;
+        }
+        if let Some(v) = change.announcement_days {
+            next.announcement_days = v;
+        }
+        next.check()?;
+        Ok(next)
+    }
+}
+
+/// Some of [`ServerSettings`]: what is left out stays as it is. An empty
+/// `name` takes the server's name away.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettingsChange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub signups: Option<SignupMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub talk_seconds: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history: Option<Retention>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invites: Option<InviteRules>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announcement_days: Option<u32>,
 }
 
 /// A sign-up waiting for approval.
@@ -2645,6 +2800,71 @@ pub fn is_echo(name: &str) -> bool {
 }
 
 #[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    fn settings() -> ServerSettings {
+        ServerSettings {
+            name: None,
+            signups: SignupMode::Closed,
+            talk_seconds: 60,
+            history: Retention::NONE,
+            invites: InviteRules {
+                members: false,
+                days: 7,
+                per_member: 5,
+            },
+            announcement_days: 7,
+        }
+    }
+
+    #[test]
+    fn a_change_keeps_what_it_leaves_out_and_stays_in_bounds() {
+        let now = settings();
+        let named = now
+            .changed(&SettingsChange {
+                name: Some("  The  Hilltop ".into()),
+                talk_seconds: Some(600),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(named.name.as_deref(), Some("The Hilltop"));
+        assert_eq!(named.talk_seconds, 600);
+        assert_eq!(named.invites, now.invites);
+        let unnamed = named
+            .changed(&SettingsChange {
+                name: Some(String::new()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(unnamed.name, None);
+        for bad in [
+            SettingsChange {
+                talk_seconds: Some(601),
+                ..Default::default()
+            },
+            SettingsChange {
+                talk_seconds: Some(0),
+                ..Default::default()
+            },
+            SettingsChange {
+                announcement_days: Some(0),
+                ..Default::default()
+            },
+            SettingsChange {
+                history: Some(Retention {
+                    voice_hours: MOST_VOICE_HOURS + 1,
+                    ..Retention::NONE
+                }),
+                ..Default::default()
+            },
+        ] {
+            assert!(now.changed(&bad).is_err(), "{bad:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
 
     #[test]
@@ -2954,12 +3174,15 @@ mod tests {
 
     #[test]
     fn admin_and_login_json_shape() {
-        let msg = ClientMessage::Admin(AdminRequest::SetSignups {
-            mode: SignupMode::Approval,
+        let msg = ClientMessage::Admin(AdminRequest::SetSettings {
+            change: SettingsChange {
+                signups: Some(SignupMode::Approval),
+                ..Default::default()
+            },
         });
         assert_eq!(
             msg.to_json(),
-            r#"{"type":"admin","action":"set_signups","mode":"approval"}"#
+            r#"{"type":"admin","action":"set_settings","change":{"signups":"approval"}}"#
         );
         assert_eq!(ClientMessage::from_json(&msg.to_json()).unwrap(), msg);
         let login = ClientMessage::LoginStart {
@@ -3027,6 +3250,7 @@ mod tests {
             history: Retention::ANY,
             keep: Retention::ANY,
             now: Some(1_800_000_000),
+            server_name: Some("Hilltop".into()),
         };
         let text = format!("{welcome:?}");
         assert!(
@@ -3047,8 +3271,19 @@ mod tests {
         ));
         assert_eq!(SignupMode::parse("open"), Some(SignupMode::Open));
         // Owners: the server itself and who its admins are.
-        assert!(AdminRequest::SetTalkLimit { seconds: 30 }.owner_only());
+        assert!(
+            AdminRequest::SetSettings {
+                change: SettingsChange::default()
+            }
+            .owner_only()
+        );
         assert!(AdminRequest::CancelRestart.owner_only());
+        assert_eq!(
+            server_name("  The   Hilltop \n"),
+            Ok(Some("The Hilltop".into()))
+        );
+        assert_eq!(server_name("   "), Ok(None));
+        assert!(server_name(&"x".repeat(MAX_SERVER_NAME + 1)).is_err());
         assert!(
             AdminRequest::SetAdmin {
                 name: "Sam".into(),
@@ -3059,8 +3294,17 @@ mod tests {
         assert!(!AdminRequest::Disable { name: "Sam".into() }.owner_only());
         assert!(!AdminRequest::Announce { text: "hi".into() }.owner_only());
         let request: AdminRequest =
-            serde_json::from_str(r#"{"action":"set_talk_limit","seconds":45}"#).unwrap();
-        assert_eq!(request, AdminRequest::SetTalkLimit { seconds: 45 });
+            serde_json::from_str(r#"{"action":"set_settings","change":{"talk_seconds":600}}"#)
+                .unwrap();
+        assert_eq!(
+            request,
+            AdminRequest::SetSettings {
+                change: SettingsChange {
+                    talk_seconds: Some(600),
+                    ..Default::default()
+                }
+            }
+        );
         assert_eq!(SignupMode::Open.as_str(), "open");
     }
 
