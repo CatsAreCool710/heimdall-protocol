@@ -36,7 +36,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use vergen_gitcl::{Emitter, Gitcl};
+use vergen_gitcl::{Emitter, GitclBuilder};
 
 /// What git says about the commit being built.
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -142,12 +142,13 @@ pub fn info_line(version: &str, commit: &Commit) -> String {
 /// The commit from git, telling Cargo when to look again; `None` outside
 /// a repository.
 fn from_git() -> Option<Commit> {
-    let gitcl = Gitcl::builder()
+    let gitcl = GitclBuilder::default()
         .sha(false)
         .commit_date(true)
         .commit_count(true)
         .dirty(false)
-        .build();
+        .build()
+        .ok()?;
     let mut out = Vec::new();
     Emitter::default()
         .quiet()
