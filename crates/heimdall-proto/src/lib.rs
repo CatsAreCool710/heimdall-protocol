@@ -315,6 +315,19 @@ impl Default for Retention {
 /// Longest text message, in characters.
 pub const MAX_TEXT_CHARS: usize = 2000;
 
+/// Longest id of a message or turn, in bytes. The sender makes the id (a
+/// UUID, version 7, for a message), and it travels only inside sealed
+/// notes: in the message itself, in the note that deletes it, and in a
+/// reply, which names the message it answers. The server never sees one.
+pub const MAX_ITEM_ID: usize = 64;
+
+/// Whether `id` can be a message's or turn's id: not empty, at most
+/// [`MAX_ITEM_ID`] bytes, and printable ASCII without spaces, so an id
+/// that came from someone else is safe to keep, compare and log.
+pub fn is_item_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_ITEM_ID && id.bytes().all(|b| b.is_ascii_graphic())
+}
+
 /// Longest announcement or message of the day, in characters.
 pub const MAX_ANNOUNCEMENT_CHARS: usize = 2000;
 
@@ -2698,6 +2711,19 @@ mod tests {
         for m in answers {
             assert_eq!(ServerMessage::from_json(&m.to_json()).unwrap(), m);
         }
+    }
+
+    #[test]
+    fn item_ids_are_short_and_printable() {
+        assert!(is_item_id("0193a1c2-7b4e-7c3a-9d2f-5e6a7b8c9d0e"));
+        assert!(is_item_id("q83vEjRWeJA="));
+        assert!(is_item_id(&"x".repeat(MAX_ITEM_ID)));
+        assert!(!is_item_id(""));
+        assert!(!is_item_id(&"x".repeat(MAX_ITEM_ID + 1)));
+        assert!(!is_item_id("two words"));
+        assert!(!is_item_id("line\nbreak"));
+        assert!(!is_item_id("caf\u{e9}"));
+        assert!(!is_item_id("\u{202e}abc"));
     }
 
     #[test]

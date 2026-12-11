@@ -69,7 +69,10 @@ carries:
 - `id`: a UUID (version 7, inside the sealed note), so a copy delivered
   twice shows once;
 - `body`: the text, at most 2,000 characters;
-- `reply_to` (optional): the id of the message it answers.
+- `reply_to` (optional): the id of the message or voice turn it answers.
+  Ids are at most 64 bytes of printable ASCII (`MAX_ITEM_ID`,
+  `is_item_id`); a `reply_to` that is not one, or that names the message
+  itself, is dropped and the message kept as one that answers nothing.
 
 Before sealing, the note is padded to a multiple of 256 bytes, so the
 server learns only a rough length.
@@ -312,8 +315,11 @@ not synced between devices: each keeps what it heard or caught up on.
   - "You, 14:03, voice, 3 seconds"
   - "Kim, 14:05: on my way"
 - A text item's line is the message, so the screen reader has already
-  read it: **Enter** on it starts a reply. **Enter** on a voice item
-  plays it, and **Escape** stops.
+  read it: **Enter** on it starts a reply, which names that message.
+  **Enter** on a voice item plays it, and **Escape** stops.
+- A reply's line says what it answers, before its own text: "Kim, 14:06,
+  replying to Sam, "where are you": on my way". **Ctrl+O** on a reply
+  goes to the message it answers.
 - **Ctrl+P** plays the next missed turn in the selected conversation,
   from anywhere in the window; **Ctrl+Shift+P** plays the last played one
   again.
@@ -568,8 +574,31 @@ Changed:
   MB in all. The Options menu became File, Settings (this computer) and
   File, Account (every device).
 
+- **Replies** (`reply_to`): a message can answer another message or a
+  voice turn, and says which, by that item's id, inside the sealed
+  message. Nothing new is sent or stored beside it, and the padding hides
+  the few bytes more, so the server cannot tell a reply from any other
+  message, or what it answers. Each device looks the id up in its own
+  history of the same conversation, and the reply reads with a short
+  lead-in: "Kim in Lobby, replying to Sam, "where are you": on my way",
+  quoting at most the first 60 characters of the original (for a voice
+  turn, "voice, 8 seconds"). If the original was deleted, it reads
+  "replying to a deleted message", and the replies already shown change
+  to say so when the deletion arrives; if this device never had the
+  original (it joined later, or its history limits dropped it), it reads
+  "replying to a message this computer does not have". Replies caught up
+  on from stored history read the same. A reply to an item that is gone
+  from the sender's device by the time it is sent goes as a message of
+  its own, and the sender is told. In the desktop app, Enter on an item
+  in the history list (or Reply in its menu) writes a reply to it, and
+  Ctrl+O on a reply goes to the original; in the terminal clients,
+  `history` numbers the items, `history reply N TEXT` answers item N
+  (`history reply last TEXT` the newest from someone else), and `history
+  original N` shows what item N answers. The full-screen client has the
+  same keys as the desktop app: Enter and Control+O in the history.
+  Scripts send a reply with `SendMessage`'s `reply_to`, the item's number
+  on that computer.
+
 Not done yet:
 
-- Replies (`reply_to`): messages can be answered, but the answer does not
-  point at the one it answers.
 - Federation: stored history is per server; servers do not exchange it yet.

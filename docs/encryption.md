@@ -327,7 +327,12 @@ length, and encrypts it under a key used for that one message. The
 sender is encrypted as well (MLS sender data). What the server can read
 of a message is the MLS framing: the group's id, the epoch and that it is
 an application message. Deleting a message for everyone is such a message
-too. A nudge is a note sealed like presence (SFrame, wrapped), and never
+too. A reply is a message whose note also holds the id of the message or
+voice turn it answers: the link is inside the seal and the padding, so
+the server cannot tell a reply from another message, or what answers
+what. It is signed with the rest of the message, as all text is, and
+adds no proof of who wrote the original: anyone in the conversation can
+name any id. A nudge is a note sealed like presence (SFrame, wrapped), and never
 stored.
 
 The server may store messages and the turns it relays, still sealed, for

@@ -838,6 +838,38 @@ async fn new_epochs(accounts: &mut Accounts, server: &mut Server, n: usize) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_reply_names_what_it_answers_only_inside_the_seal() {
+    let (mut accounts, mut server) = (Accounts::default(), Server::default());
+    let mut bo = started(&mut accounts, &mut server, "bo@example.org").await;
+    let mut kim = accounts.device("kim@example.org").await;
+    join(&mut server, &mut kim);
+    server.catch_up(&mut bo);
+
+    // The note a message travels as, without and with the id of the
+    // message it answers.
+    let answered = "0193a1c2-7b4e-7c3a-9d2f-5e6a7b8c9d0e";
+    let plain =
+        br#"{"at":1,"kind":"text","id":"0193a1c2-7b4e-7c3a-9d2f-5e6a7b8c9d0f","body":"yes"}"#;
+    let reply = format!(
+        r#"{{"at":1,"kind":"text","id":"0193a1c2-7b4e-7c3a-9d2f-5e6a7b8c9d10","body":"yes","reply_to":"{answered}"}}"#
+    );
+    let sealed_plain = bo.seal_text(&room(), plain).unwrap();
+    let sealed_reply = bo.seal_text(&room(), reply.as_bytes()).unwrap();
+    // The server, which keeps both, cannot tell which is a reply, or to
+    // what: the id is not readable, and padding hides the longer note.
+    assert_eq!(sealed_plain.len(), sealed_reply.len());
+    assert!(
+        !sealed_reply
+            .windows(answered.len())
+            .any(|w| w == answered.as_bytes())
+    );
+    // A member reads it whole.
+    let opened = kim.open_text(&room(), &sealed_reply).unwrap();
+    assert_eq!(opened.payload, reply.as_bytes());
+    assert_eq!(opened.sender.unwrap().address, "bo@example.org");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn stored_history_opens_after_the_group_moves_on_and_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("kim.db");

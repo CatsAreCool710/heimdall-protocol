@@ -248,7 +248,9 @@ server can do its job with:
   size rounded up to a multiple of 256 bytes. It stores those with a
   number, the time it came, and the hash of a deletion token that only
   the sending device can make and that differs for every message, so two
-  messages cannot be tied to one sender by it.
+  messages cannot be tied to one sender by it. A reply names the message
+  it answers only inside the sealed message, so the server does not learn
+  which messages are replies, or to what.
 - **A recorded turn** is the talker's sealed note and the sealed audio
   frames. Each frame is wrapped once more by the sender, so the part that
   names the sender's place in the group is hidden. What can be read is one
