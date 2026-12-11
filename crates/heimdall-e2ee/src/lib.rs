@@ -1936,9 +1936,9 @@ impl Device {
     /// `epoch`, the epoch the server says the room is at. The seal only
     /// shows that some member made the GroupInfo for that epoch; the server
     /// could still offer an older one along with its older epoch. So this
-    /// device remembers the highest epoch it has seen of each group, and
-    /// the groups a room left behind when it was started over, and refuses
-    /// to join any of those again.
+    /// device remembers the highest epoch it has been in of each group, as
+    /// the server took it, and the groups a room left behind when it was
+    /// started over, and refuses to join any of those again.
     ///
     /// Everything about the GroupInfo is checked before anything changes.
     /// Joining another group than the room's current one keeps the current
@@ -2002,7 +2002,10 @@ impl Device {
                 return Err(e);
             }
         };
-        raise_seen(&mut self.conn, &group, epoch)?;
+        // The epoch is only counted as seen once the server takes the
+        // join (`accepted`): anyone with the room key can seal a GroupInfo
+        // of this group at a made-up epoch, and counting that would bar
+        // the real group's.
         let provider = Provider::new(&mut self.conn, &self.crypto);
         let commit = room.wrap(&bundle.commit().tls_serialize_detached()?);
         let group_info = room.wrap_info(

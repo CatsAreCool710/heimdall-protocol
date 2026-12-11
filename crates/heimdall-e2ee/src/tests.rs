@@ -599,6 +599,29 @@ async fn a_bad_group_info_leaves_the_group_a_device_has() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_made_up_group_info_does_not_bar_the_real_group() {
+    let (mut accounts, mut server) = (Accounts::default(), Server::default());
+    let mut kim = started(&mut accounts, &mut server, "kim@example.org").await;
+    let mut bo = accounts.device("bo@example.org").await;
+    join(&mut server, &mut bo);
+    server.catch_up(&mut kim);
+    // Someone with the room key makes up the same group, far ahead.
+    let group = bo.groups[&room()].mls.group_id().clone();
+    let mut maker = accounts.device("sam@example.org").await;
+    let (epoch, info) = forged_info(&mut maker, group, &room(), 5);
+    assert!(epoch > server.epoch.unwrap());
+    // Bo joins it, but the server, which has the room at epoch 1, does
+    // not take the join.
+    let c = bo.join(&lobby(), epoch, &info).unwrap();
+    assert!(server.commit(&c).is_none());
+    bo.rejected(&room());
+    // The real group is still joined.
+    join(&mut server, &mut bo);
+    server.catch_up(&mut kim);
+    hears(&mut kim, &mut bo);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn commits_that_add_someone_are_refused() {
     let (mut accounts, mut server) = (Accounts::default(), Server::default());
     let mut kim = started(&mut accounts, &mut server, "kim@example.org").await;
