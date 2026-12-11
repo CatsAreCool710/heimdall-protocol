@@ -37,8 +37,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # The commit date stamps the archive's files.
-          fetch-depth: 1
+          # The whole history: the commit date stamps the archive's files,
+          # and its BUILD-INFO counts the commits.
+          fetch-depth: 0
       - run: scripts/source-archive.sh
       - uses: actions/upload-artifact@v4
         with:
