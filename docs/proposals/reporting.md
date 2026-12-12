@@ -1,9 +1,17 @@
 # Proposal: abuse reports, blocking and admin actions
 
-Status: proposed, questions decided (see "Decided by the owner").
-Nothing here is built. Heimdall is unreleased and very experimental, so
-this stays protocol version 1, with no compatibility shims, and none of
-it has been independently reviewed or audited.
+Status: partly built. Reports to the server's moderators exist in a
+simpler first version; blocking, warnings, suspensions, the audit trail
+and reports to a channel's staff do not (see [As built](#as-built) at
+the end). The questions are decided (see
+[Decided by the owner](#decided-by-the-owner-2026-12-10)). Heimdall is
+unreleased and very experimental, so this stays protocol version 1, with
+no compatibility shims, and none of it has been independently reviewed
+or audited.
+
+This is the proposal as written. In it, "admins" means the server's
+staff, and "a channel's admins" its staff. The code has since given both
+three levels: Owner, Admin and Moderator.
 
 ## What it adds
 
@@ -53,30 +61,28 @@ admins keep their bans and message removal; users keep block and mute.
 - **No central service.** Reports go to the reporter's own server, never
 to the Heimdall project or any third party.
 
-### Where the line sits, compared
+### Where the line sits
 
-| | What a report carries | Who sees it | What admins act on |
-|---|---|---|---|
-| **Mastodon** | Chosen posts and a comment. | The reporter's server; forwarded to the remote server only if the reporter asks, showing the reporting server, not the person. | Accounts (warn, limit, freeze, suspend) and domains (limit, suspend, blocklists). Admins can read posts anyway: they are not end-to-end encrypted. |
-| **Matrix** | An event, room or user id and a reason (`/report` endpoints, room reports in v1.13, user reports in v1.14). For an encrypted room the server holds only ciphertext. | The reporter's homeserver admins. | Accounts (suspension since v1.18), rooms, and servers through server ACLs (`m.room.server_acl`) and shared policy lists (`m.policy.rule.*`), often run by moderation bots that join rooms as members. |
-| **Signal** | "Report spam" on a message request sends the sender's number and a message id, not the content. | Signal. | Accounts (spam). |
-| **WhatsApp** | Up to the five latest messages from the reported person or group, decrypted on the reporter's phone, and call details. | WhatsApp. | Accounts. |
-| **Heimdall** | What the reporter picks and sees: text as their device read it, voice turns if they include them, a note. Plaintext only, never signatures or keys. | The reporter's own server's admins; optionally the channel's admins. | Accounts. Channel admins act in their channel; users block and mute. |
+A report carries what the reporter picks and sees: text as their device
+read it, voice messages if they include them, and a note. It is plain
+text only, never signatures or keys. It goes to the reporter's own
+server's admins, and, if the reporter chooses, to the channel's admins.
+Admins act on accounts. Channel admins act in their channel, and users
+block and mute.
 
-Heimdall sits closest to WhatsApp in what a report carries (the reporter
-decrypts and shares) and to Mastodon in where it goes (the reporter's own
-server). It differs from both in letting
-the reporter choose every item and see the exact report first, and from
-WhatsApp and Matrix in having no central operator or moderation bot.
-Admins may still join a public channel as anyone can; they show up in it
-like any member and hear only what members hear.
+So the reporter decrypts and shares, as a participant can, and the
+report goes to an operator the reporter chose, never to a central
+service. Every item is the reporter's choice, and they see the exact
+report first. There is no moderation bot. Admins may still join a public
+channel, as anyone can. They show up in it like any member and hear only
+what members hear.
 
 ## Decisions
 
 Already made by the owner:
 
 - **Keep deniability where Heimdall has it, and add no proof**: no
-message franking, no per-turn voice signatures, nothing added that lets
+message franking, no voice signatures per voice message, nothing added that lets
 a recipient prove to a third party who sent something. Text and notes
 stay signed as in other MLS apps (decided 2026-12-10; see "The
 deniability gap").
@@ -95,9 +101,10 @@ admins keep bans. Users keep block and mute.
 - **Unreleased**: protocol version stays 1, no compatibility shims. Use
 libraries rather than hand-rolling anything.
 
-## What exists today
+## What existed when this was written
 
-From the code as it stands:
+From the code as it stood (see [As built](#as-built) for what exists
+now):
 
 - **Server admins** (`AdminRequest` in `heimdall-proto`, `admin.rs` in the
 server): sign-ups, approving and rejecting requests, disabling and
@@ -132,13 +139,13 @@ listed differs.
 | Start from | What is listed to send | Who it is about |
 |---|---|---|
 | A text message in the history list | That message, and up to 10 items before it in the conversation | Its sender |
-| A voice turn in the history list | That turn, with its recording if it is on the device, and up to 10 items before it | Its talker |
+| A voice message in the history list | That voice message, with its recording if it is on the device, and up to 10 items before it | Its talker |
 | A person (a contact, or a member in a channel's Who list) | Their latest 10 items in conversations you share, none ticked | That person |
 | A channel in the conversations list | Its name, its welcome message if you have it, and its latest 10 items, none ticked | The channel |
 
-What is ticked at first, for a message or a turn: the chosen item, and up
+What is ticked at first, for a text or voice message: the chosen item, and up
 to 4 earlier items from the same person in the same conversation within
-24 hours, as WhatsApp sends five. Items from anyone else, the reporter
+24 hours. Items from anyone else, the reporter
 included, are listed but not ticked: other people did not ask to be in a
 report. The reporter can tick or untick anything listed, and nothing not
 listed can be sent.
@@ -196,9 +203,9 @@ Reporting a message, step by step, with what the screen reader says:
   report was not sent: STATE THE REASON. It is kept as a draft; Report
   again to send it." Drafts are kept on the device, never on the server.
 
-A voice turn adds one line to the list: "Kim, 14:02, voice, 8 seconds,
+A voice message adds one line to the list: "Kim, 14:02, voice, 8 seconds,
 recording included, checked". Unticking it sends the line without the
-audio. A turn whose audio is not on the device reads "recording not on
+audio. A voice message whose audio is not on the device reads "recording not on
 this computer" and offers **Download** beside it. Pressing Enter on a voice
 line plays exactly the audio that would be sent; Escape stops.
 
@@ -322,7 +329,7 @@ pub struct ReportedItem {
 
 pub enum ReportedKind {
   Text { text: String },
-  /// A voice turn: its length, and its audio as an Ogg Opus file if
+  /// A voice message: its length, and its audio as an Ogg Opus file if
   /// the reporter included it.
   Voice { millis: u32, audio: Option<Vec<u8>> },
   /// The channel's welcome message, for a channel report.
@@ -422,7 +429,7 @@ together, and each reporter's standing. It never acts by itself, and it
 does not compute a score: a score would invite acting on numbers.
 
 **Optional web page**: `/admin/reports` on the existing admin web page
-(maud and axum), the same list and the same actions, with forms that
+the same list and the same actions, with forms that
 work without JavaScript. **Optional in the app**: Admin, "Reports...",
 the same again through new `AdminRequest` variants. Both come after the
 command line (see Order of work).
@@ -499,7 +506,7 @@ Deleted rows are overwritten (`secure_delete`, as the apps do).
 
 ## Abuse of reporting
 
-- **Rate limits** (`governor`, as for messages): 5 an hour and 20 a day per
+- **Rate limits**, as for messages: 5 an hour and 20 a day per
 account by default; 1 a day for accounts younger than a day. The same
 reporter reporting the same person again within a day adds to the open
 report instead of making a new one. Inbox notes to channel admins share
@@ -522,9 +529,9 @@ lower it for reports (`[reports] max_bytes`).
 
 | | Exists? | Kept where | What it hides from you | What the other person can tell |
 |---|---|---|---|---|
-| **Mute a conversation** | yes | vault | Its messages and nudges make no sound and are not spoken. Voice still plays. | Nothing. |
-| **Mute a person** in channels | new | vault | Their messages and nudges make no sound and are not spoken, and their turns are not played live: the app says "Kim is talking, muted" once per turn, or nothing if announcements are off. Kept in history, marked muted, and playable by hand. | Nothing. |
-| **Block a person** | new | vault | Everything a mute hides, and their turns and messages are not kept. Their contact invitations, channel invitations and nudges are dropped without a sound. If they are a contact, the contact is removed. | See below. |
+| **Mute notifications** for a conversation | yes | vault | Its messages and nudges make no sound and are not spoken. Voice still plays, unless Mute voice is on too. | Nothing. |
+| **Mute a person** in channels | new | vault | Their messages and nudges make no sound and are not spoken, and their voice messages are not played live: the app says "Kim is talking, muted" each time they talk, or nothing if announcements are off. Kept in history, marked muted, and playable by hand. | Nothing. |
+| **Block a person** | new | vault | Everything a mute hides, and their voice and text messages are not kept. Their contact invitations, channel invitations and nudges are dropped without a sound. If they are a contact, the contact is removed. | See below. |
 
 What a blocked person can tell, which is only what cannot be helped:
 
@@ -545,7 +552,7 @@ server never learns whom you block. That is why the server does not
 refuse a blocked person's inbox notes itself: it would have to know.
 
 Desktop app: **Block Kim...** and **Mute Kim** in the same menus as
-Report; Options, "Blocked people..." lists them with Unblock. Blocking
+Report; File, Account, "Blocked people..." lists them with Unblock. Blocking
 asks first: "Block Kim? Kim's conversation with you will close, and
 nothing more from Kim will reach you. Kim is not told." Unblocking does
 not reopen anything; add them as a contact again for that.
@@ -641,30 +648,16 @@ in a terminal with a screen reader.
 
 ## Libraries
 
-Already in use, and enough for nearly all of it:
+The libraries already in use are enough for nearly all of it: serde for
+the new messages, as for every message; the server's database library
+for the new tables, and the apps' for drafts and sent reports; the
+server's rate limiter; UUID version 7 for report ids; and `crypto_box`,
+already in use for inbox notes, for sealing reports to channel admins.
 
-- **serde and serde_json**: the new messages, as every message.
-- **sqlx with SQLite** (server): the `reports`, `report_summaries` and
-`admin_actions` tables, with migrations; (apps) drafts and sent
-reports, in the device's history database.
-- **governor**: report limits per account and per new account.
-- **uuid** (v7): report ids.
-- **jiff**: suspension times, retention, "until 17 December, 14:00".
-- **crypto_box** (in use for inbox notes): sealing reports to channel
-admins.
-- **maud and axum**: the optional `/admin/reports` page.
-- **clap**: the `report`, `audit` and new `user` commands.
-- **wxdragon**: the dialog (a choice, a check list box, a text field,
-buttons) from its standard controls.
-
-New:
-
-- **ogg** (0.9.2): writing a voice turn's Opus packets as an Ogg Opus file
-(RFC 7845) for a report. Already named in `messages-and-nudges.md` for
-saving turns. The Ogg Opus identification header is a few fixed fields,
-written by hand with the crate doing the container.
-
-Nothing is hand-rolled beyond that header.
+New: an Ogg library, for writing a voice message's Opus packets as an
+Ogg Opus file (RFC 7845) for a report. The Ogg Opus identification
+header is a few fixed fields, written by hand with the library doing the
+container. Nothing else is written by hand.
 
 ## Order of work
 
@@ -723,61 +716,70 @@ Checked on 2026-12-10.
 
 Deniability and MLS:
 
-- RFC 9750, The MLS Architecture (section 8.2.1 on deniable content,
-8.2.3 "Non-Repudiation vs. Deniability": MLS makes no deniability
-claims): https://www.rfc-editor.org/rfc/rfc9750.html
+- RFC 9750, The MLS Architecture (section 8.2.1 on deniable content, and
+  8.2.3 "Non-Repudiation vs. Deniability": MLS makes no deniability
+  claims): https://www.rfc-editor.org/rfc/rfc9750.html
 - RFC 9420, MLS: https://www.rfc-editor.org/rfc/rfc9420
-- S. Celi, "Deniability in MLS", draft-celi-mls-deniability (individual,
-February 2021, expired; signing-key reveal):
-http://sofiaceli.com/draft-celi-mls-deniability/gh-pages/draft-celi-mls-deniability.html
-and the IETF 110 slides:
-https://datatracker.ietf.org/meeting/110/materials/slides-110-mls-deniability-in-mls-00
-- A. Hülsing and F. Weber, "Epochal Signatures for Deniable Group Chats",
-IEEE S&P 2021 (research-grade): https://eprint.iacr.org/2020/1138
+- S. Celi, "Deniability in MLS", draft-celi-mls-deniability (individual
+  draft, February 2021, expired; revealing signing keys), and the IETF
+  110 slides:
+  https://datatracker.ietf.org/meeting/110/materials/slides-110-mls-deniability-in-mls-00
+- A. Hülsing and F. Weber, "Epochal Signatures for Deniable Group
+  Chats", IEEE S&P 2021 (research-grade): https://eprint.iacr.org/2020/1138
 - S. Chakraborty, D. Hofheinz, U. Maurer and G. Rito, deniable
-authentication for group messaging when signing keys leak (2023,
-research-grade): https://iacr.org/news/item/20131
+  authentication for group messaging when signing keys leak (2023,
+  research-grade).
 - D. Collins, thesis on deniable key exchange and extensions of MLS's
-group key agreement (EPFL, 2024):
-https://infoscience.epfl.ch/record/310358/files/EPFL_TH10544.pdf
-- OTR version 3, revealing MAC keys:
-https://otr.cypherpunks.ca/Protocol-v3-4.1.1.html
-- Signal, X3DH (deniability section):
-https://signal.org/docs/specifications/x3dh/
+  group key agreement (EPFL, 2024).
+- OTR version 3, which reveals MAC keys, and X3DH, for their approaches
+  to deniability.
 - OpenMLS 0.9.2, `CommitBuilder::build_with_new_signer` and
-`NewSignerBundle`:
-https://docs.rs/openmls/0.9.2/openmls/group/struct.CommitBuilder.html
-and https://docs.rs/openmls/0.9.2/openmls/credentials/struct.NewSignerBundle.html;
-its features (`virtual-clients-draft` and others):
-https://docs.rs/crate/openmls/0.9.2/features
+  `NewSignerBundle`, and its features (`virtual-clients-draft` and
+  others).
 - Message franking, which Heimdall does not do: Grubbs, Lu and
-Ristenpart, "Message Franking via Committing Authenticated Encryption"
-(Crypto 2017): https://eprint.iacr.org/2017/664
-
-Other systems:
-
-- Mastodon moderation actions and domain blocks:
-https://docs.joinmastodon.org/admin/moderation/ ; reports, mute and
-block for users: https://docs.joinmastodon.org/user/moderating/ ; the
-reports API (`forward`): https://docs.joinmastodon.org/methods/reports/
-- Hachyderm's guide to Mastodon reports (remote moderators see only the
-reporting server; reported users are told of actions, not reports; the
-audit log):
-https://community.hachyderm.io/blog/2024/09/01/hachyderms-introduction-to-mastodon-moderation-the-report-feature-and-moderator-actions/
-- Matrix client-server API v1.19, "Reporting content" and "Moderation
-policy lists": https://spec.matrix.org/v1.19/client-server-api/ ; room
-reports in v1.13: https://spec.matrix.org/v1.19/changelog/v1.13/ ; user
-reports in v1.14: https://matrix.org/blog/2025/03/27/matrix-v1.14-release/ ;
-account suspension in v1.18:
-https://matrix.org/blog/2026/03/26/matrix-v1.18-release/ ; server ACLs:
-https://spec.matrix.org/latest/server-server-api/
-- Signal, "Report spam" on message requests (the sender's number and a
-message id only): https://signal.org/blog/keeping-spam-off-signal/
-- WhatsApp, blocking and reporting (up to five recent messages):
-https://faq.whatsapp.com/1142481766359885
+  Ristenpart, "Message Franking via Committing Authenticated Encryption"
+  (Crypto 2017): https://eprint.iacr.org/2017/664
 - XEP-0377, Spam Reporting: https://xmpp.org/extensions/xep-0377.html
 
 Formats:
 
 - RFC 7845, Ogg encapsulation for Opus: https://www.rfc-editor.org/rfc/rfc7845
-- `ogg` crate: https://crates.io/crates/ogg
+
+## As built
+
+A first, simpler version of reports is built. It is not the design
+above:
+
+- **The message.** `ClientMessage::Report { about, room, reason, quoted
+  }`, answered by `ServerMessage::Reported`. `about` is the full address
+  of the person reported, `room` the conversation it happened in, if
+  any, `reason` what the reporter says, and `quoted` an optional copy of
+  what was said, as plain text. `reason` and `quoted` are each at most
+  2,000 characters (`MAX_REPORT_TEXT`). There are no categories, items,
+  voice recordings, report ids from the app, or withdrawing.
+- **Plain text only**, as proposed: `quoted` is never the signed
+  message, so a report proves nothing about who said what.
+- **Who sees them.** Reports go to the server's staff. Every role
+  (Moderator, Admin and Owner) gets them in `AdminState.reports`, oldest
+  first, as `Report { id, from, about, room, channel, reason, quoted, at
+  }`, where `channel` is the channel's name if it is public. Any of them
+  deals with one with `AdminRequest::DismissReport { id }`, which
+  deletes it.
+- **Keeping.** The server keeps a report until it is dismissed, and at
+  most the newest 1,000. There is no summary table, audit table or
+  retention setting.
+- **Server staff.** The server has a Moderator role below Admin, for
+  reports and channels. Moderators can list the server's channels,
+  Delete channel (`AdminRequest::CloseChannel`), and keep an account out
+  of one channel or let it back in (`RemoveFromChannel`,
+  `AllowInChannel`). Admins can also block channel names (`BlockName`).
+  These are server tools, not the proposed `restrict` for all public
+  channels.
+- **Channel staff.** A channel's staff have levels too: Owner, Admin and
+  Moderator (see [Channel staff](../encryption.md#channel-staff)).
+
+Not built yet: the report dialog's items and categories, voice in
+reports, the reporter hearing back, reports to a channel's staff,
+warnings, suspensions, keeping someone out of all public channels, the
+audit trail, the report commands on the server's command line, and
+blocking and muting a person.
