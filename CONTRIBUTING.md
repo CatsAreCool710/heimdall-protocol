@@ -36,9 +36,8 @@ Commit messages are [Conventional Commits](https://www.conventionalcommits.org):
 `TYPE(SCOPE): what changed`, such as `feat(rooms): let channel admins take
 the floor` or `fix: keep the talk key working after reconnecting`. Types:
 `feat` `fix` `perf` `refactor` `docs` `test` `build` `ci` `chore` `style`
-`revert`. A `!` after the type marks a breaking change. The changelog and
-the next version number come from these, so the commit-msg hook and CI
-check them.
+`revert`. A `!` after the type marks a breaking change. The commit-msg
+hook and CI check them.
 
 ## Checks
 
@@ -86,27 +85,45 @@ submodule to it (`git -C protocol pull`, then commit `protocol` as
 
 ## Changelog and releases
 
-`CHANGELOG.md` is written from the commits by
-[git-cliff](https://git-cliff.org) (`cargo install --locked git-cliff`).
-`git cliff --unreleased` shows what the next release will list. To
-release, merge `dev` into `main` by pull request, then on `main`:
-
-```
-scripts/release.sh            # or scripts/release.sh 0.2.0
-git push --follow-tags
-git switch dev && git merge main && git push
-```
-
-The script runs the checks, sets the version, adds the release to the
-changelog, commits and tags.
+`main` holds only released versions; everything else happens on `dev`. A
+release is a tag, `vX.Y.Z`, on a commit of `main`: the protocol makes no
+GitHub releases, since the server and the apps pin a commit of it as a
+submodule rather than a published version.
 
 CI builds the source release on every push: `scripts/source-archive.sh`
-makes `dist/heimdall-protocol-VERSION-src.tar.gz` and its SHA-256, the same
-bytes for the same commit. Attach those to the release.
+makes `dist/heimdall-protocol-VERSION-src.tar.gz` and its SHA-256, the
+same bytes for the same commit.
 
-Anything worth saying that commit messages do not, write by hand under
-`## [Unreleased]` at the top of `CHANGELOG.md`; at release it joins that
-release's entry.
+### The changelog
+
+`CHANGELOG.md` on `dev` keeps the next version's notes under
+`## [X.Y.Z] Unreleased`, grouped as Added, Changed, Removed, Fixed and
+Security, in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/):
+one line for each change that someone building a server or an app on the
+protocol would notice, in the words the apps use, with defaults stated
+("off by default"). The documentation in `docs/` holds the details. Add
+the line in the same commit as the change; a change nobody would notice,
+such as a refactor, needs none. Say so in its line when a change breaks
+the wire protocol or the API.
+
+### A release
+
+1. On `dev` (by the usual pull request), run
+   `python scripts/release.py X.Y.Z` (`--date YYYY-MM-DD` for another day
+   than today). In one commit, it sets the version in `[workspace.package]`
+   in `Cargo.toml`, which every crate inherits, and in `Cargo.lock`, and
+   turns `## [X.Y.Z] Unreleased` into `## [X.Y.Z] <date>`; then it tags
+   that commit `vX.Y.Z`. It refuses uncommitted changes, a version already
+   tagged here or on `origin`, a version older than the current one, and
+   an empty Unreleased section. It sets the version with `cargo
+   set-version` when cargo-edit is installed, or else with tomlkit
+   (`pip install tomlkit`).
+2. Merge `dev` into `main` by pull request, and push the tag:
+   `git push origin vX.Y.Z`.
+3. Bring `dev` up to `main` (`git switch dev && git merge main`), then
+   start the next version's notes: `python scripts/release.py --next`
+   adds `## [X.Y.Z+1] Unreleased` in a commit of its own. Push `dev`.
+4. Move the server's and the apps' `protocol` submodule to the release.
 
 ## Dependencies
 
