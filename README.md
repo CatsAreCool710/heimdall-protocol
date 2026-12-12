@@ -82,11 +82,11 @@ reader, please report it.
 If software made with AI isn't for you, that's completely fine, and no hard
 feelings.
 
-## Licence
+## License
 
 The protocol crates are under the Apache License, version 2.0
 ([LICENSE](LICENSE)), so anyone may build their own Heimdall client or
-server on them, open or closed, keeping the copyright and licence
+server on them, open or closed, keeping the copyright and license
 notices. The Heimdall server and apps are under the GNU Affero General
 Public License, version 3.
 
