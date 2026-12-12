@@ -112,7 +112,7 @@ Audio is binary:
 | Server to app (`AudioDown`) | `0x02`, a 4-byte big-endian stream number, a 4-byte big-endian frame number, then the payload. |
 
 Each payload is one sealed audio packet: SFrame (RFC 9605) wrapped once
-more with AES-SIV (see [How Heimdall encrypts talk](encryption.md#turns)).
+more with AES-SIV (see [How Heimdall encrypts talk](encryption.md#voice-messages)).
 A payload is at most 1,500 bytes (`MAX_AUDIO_PAYLOAD`). Audio is mono at
 48 kHz. What the packet holds depends on the voice quality, and the
 server cannot tell, since it is sealed:
