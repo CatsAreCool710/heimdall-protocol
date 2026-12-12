@@ -1,8 +1,12 @@
 # Changelog
 
-What changed in each release of the Heimdall protocol, the wire protocol and end-to-end encryption that the server and the apps share. Each version's changes are grouped as Added, Changed, Removed, Fixed and Security, in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), one line each, for the people building a server or an app on it; the [documentation](docs/index.md) has the details. Versions follow [Semantic Versioning](https://semver.org); the protocol version on the wire is separate, and is 1.
+What changed in each release of the Heimdall protocol, the wire protocol and end-to-end encryption that the server and the apps share. Each version starts with Breaking changes, what stops working with older apps or servers, and Upgrading, what to do when moving to it, when it has any. Its changes are then grouped as Added, Changed, Removed, Fixed and Security, in the style of [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), one line each, for the people building a server or an app on it; the [documentation](docs/index.md) has the details. Versions follow [Semantic Versioning](https://semver.org); the protocol version on the wire is separate, and is 1.
 
 ## [0.1.0] Unreleased
+
+### Breaking changes
+
+- Before version 1.0, messages and encryption can change between releases while `PROTOCOL_VERSION` stays 1, with nothing kept for older peers. A server and the apps that use it must be built against the same release. A mismatch the version does not catch fails when a message does not decode.
 
 ### Added
 

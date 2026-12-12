@@ -103,8 +103,11 @@ one line for each change that someone building a server or an app on the
 protocol would notice, in the words the apps use, with defaults stated
 ("off by default"). The documentation in `docs/` holds the details. Add
 the line in the same commit as the change; a change nobody would notice,
-such as a refactor, needs none. Say so in its line when a change breaks
-the wire protocol or the API.
+such as a refactor, needs none. Put what stops working with older apps,
+servers or protocol users under Breaking changes, and what someone
+has to do on moving to the version (a setting to change, an order to
+update in, a step before or after) under Upgrading. Both come first in
+the section, and only when the version has any.
 
 ### A release
 
