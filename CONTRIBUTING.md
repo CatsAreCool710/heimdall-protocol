@@ -144,16 +144,16 @@ Heimdall itself is written with a lot of help from AI coding tools; see the
 welcome too, on the same terms as any other:
 
 - Say in the pull request that you used one, and which.
-- You're responsible for the change: read all of it, build it, test it, and
+- You are responsible for the change: read all of it, build it, test it, and
   be ready to explain it.
 - Changes to encryption, login or what the server can see need a clear
-  explanation of why they're safe, whoever or whatever wrote them.
+  explanation of why they are safe, whoever or whatever wrote them.
 - Coding agents: see [AGENTS.md](AGENTS.md) for the layout, commands and
   rules they most often need.
 
 ## Privacy and accessibility
 
-Two rules hold for every change:
+These rules hold for every change:
 
 - The server must not be able to hear or read what is said, or anyone's
   lists or keys: those stay end-to-end encrypted. It must not log
