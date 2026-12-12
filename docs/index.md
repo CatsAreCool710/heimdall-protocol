@@ -42,3 +42,13 @@ See the [README](../README.md#very-experimental).
 - `crates/heimdall-build`: names the build a server or app is made from,
   for their build scripts.
 - `crates/heimdall-e2ee`: end-to-end encryption for the apps.
+
+## License
+
+Copyright 2026 Jeremiah Ticket and the Heimdall contributors.
+
+These documents are under the Creative Commons Attribution 4.0
+International license ([LICENSE](LICENSE)). Anyone may share and adapt
+them, crediting Jeremiah Ticket and the Heimdall contributors. The code
+examples in them may also be used under the Apache License, version 2.0,
+the license of the protocol crates ([../LICENSE](../LICENSE)).

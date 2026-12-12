@@ -84,11 +84,21 @@ feelings.
 
 ## License
 
+Copyright 2026 Jeremiah Ticket and the Heimdall contributors.
+
 The protocol crates are under the Apache License, version 2.0
-([LICENSE](LICENSE)), so anyone may build their own Heimdall client or
+([LICENSE](LICENSE)), so anyone may build their own Heimdall app or
 server on them, open or closed, keeping the copyright and license
-notices. The Heimdall server and apps are under the GNU Affero General
-Public License, version 3.
+notices.
+
+The documentation in `docs/` is under the Creative Commons Attribution
+4.0 International license ([docs/LICENSE](docs/LICENSE)). Anyone may
+share and adapt it, crediting Jeremiah Ticket and the Heimdall
+contributors. The code examples in the documentation may also be used
+under the Apache License, version 2.0. [NOTICE](NOTICE) says the same.
+
+The Heimdall server and apps are under the GNU Affero General Public
+License, version 3 only.
 
 ## Contributing
 
