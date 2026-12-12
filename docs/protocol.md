@@ -83,7 +83,7 @@ document gives, with ALPN `heimdall/1` (`QUIC_ALPN`) and TLS 1.3.
 - Audio goes as QUIC datagrams (RFC 9221) both ways, so a lost frame is
   skipped, not waited for. Audio too large for a datagram goes on the
   stream. Datagrams may arrive before the stream message that starts
-  their turn, so a receiver keeps them a moment. A sender holds a stream
+  their voice message, so a receiver keeps them a moment. A sender holds a stream
   message until 60 ms after its last datagram, so the message that ends
   talking does not overtake its audio.
 - The server sends a QUIC Retry to a new connection whose address it has
