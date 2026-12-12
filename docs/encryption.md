@@ -783,7 +783,7 @@ the app opens them.
   third party, with the signatures, that your account's device sent
   them. Voice is deniable: any member holds the keys that made it.
   Heimdall adds nothing that proves authorship, and reports carry no
-  signatures (see [the reporting proposal](proposals/reporting.md)).
+  signatures.
   This is revisited if a deniability extension for MLS is standardized.
 - The server sees which accounts are in which room while connected, and
   when and for how long someone talks there (see

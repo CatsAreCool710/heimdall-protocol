@@ -14,8 +14,7 @@ end-to-end encrypted push-to-talk system, and very experimental.
 - `crates/heimdall-opaque`: OPAQUE password logins (opaque-ke).
 - `crates/heimdall-build`: build-script stamp (vergen-gitcl): HEIMDALL_VERSION,
   HEIMDALL_BUILD_INFO etc.; dev builds unless HEIMDALL_RELEASE=1.
-- `docs/`: the protocol reference, `encryption.md`, `privacy.md`, and
-  `proposals/`.
+- `docs/`: the protocol reference, `encryption.md` and `privacy.md`.
 
 heimdall-server and heimdall-client include this repository as a submodule
 at `protocol/`. A change here lands here first, then each of them moves its

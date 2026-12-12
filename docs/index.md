@@ -31,18 +31,6 @@ relying on it.
 - [Privacy design](privacy.md): what the server keeps, what it can and
   cannot see, and why.
 
-## Proposals
-
-Each proposal keeps its status line and the design as proposed. Where it
-is built, an "As built" section says what changed.
-
-- [Text messages, missed voice, nudges and announcements](proposals/messages-and-nudges.md):
-  **built**, in a first version.
-- [Abuse reports, blocking and admin actions](proposals/reporting.md):
-  **partly built**. Reports to the server's moderators exist in a simpler
-  form; blocking, warnings, suspensions and the audit trail do not.
-  Reports are claims a participant chooses to share, never proofs.
-
 ## The code
 
 - `crates/heimdall-proto`: the wire protocol's types, keys and

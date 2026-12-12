@@ -236,7 +236,7 @@ These are the groups of messages in `ClientMessage` (app to server) and
 | The vault and inbox | The account's lists and settings, sealed with its key (`vault_get`, `vault_put`, answered by `vault`, `vault_saved` or `vault_conflict`; `vault_changed` when another device saved). Sealed notes left by others, such as contact invitations (`inbox`, `inbox_ack`). |
 | Profile and history | The sealed profile (`set_profile`, answered by `profile_saved`) and how much history the account wants kept for it (`set_keep`, answered by `keep`). |
 | Bots | Asking to have the account marked as a bot, a program and not a person, with a description of at most 500 characters (`bot_request`, answered by `bot_state`). An admin approves it. |
-| Reports | Telling the server's moderators about someone (`report`, answered by `reported`): their address, the room if any, a reason, and an optional plain-text copy of what was said, each at most 2,000 characters (`MAX_REPORT_TEXT`). The copy is never the signed message, so it proves nothing. See [the reporting proposal](proposals/reporting.md). |
+| Reports | Telling the server's moderators about someone (`report`, answered by `reported`): their address, the room if any, a reason, and an optional plain-text copy of what was said, each at most 2,000 characters (`MAX_REPORT_TEXT`). The copy is never the signed message, so it proves nothing. |
 | Rooms | Everything about conversations, wrapped in `room` requests and events (below). |
 | Echo | The built-in test contact, `Echo`, which plays back what you said (`echo_start`, `echo_end`; `echo_granted`, `echo_started`, `echo_ended`). |
 | Push | UnifiedPush or Web Push subscriptions for the inbox, for phones that are not connected (`push_subscribe`, `push_unsubscribe`). |
